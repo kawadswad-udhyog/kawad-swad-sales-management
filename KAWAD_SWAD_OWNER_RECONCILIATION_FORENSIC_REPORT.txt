@@ -1,0 +1,747 @@
+================================================================================
+KAWAD SWAD ERP — FIRST OWNER FORENSIC RECONCILIATION REPORT
+MISSION 1: FIRST OWNER FORENSIC RECONCILIATION (READ-ONLY)
+================================================================================
+
+Report Generated (UTC): 2026-11-30T18:23:00Z
+Mission Authority: Read-only forensic investigation (NO mutations executed)
+Incident Transaction ID: TXN-8E1722C03A8C45
+Allocated User ID: USR-20261128-00001
+Expected Auth ID: AUTH-20261128-00001
+Reported Failure Code: BOOTSTRAP_READBACK_VERIFICATION_FAILED
+Reported Transaction State: RECOVERY_REQUIRED
+Reported Recovery Decision: QUARANTINED_BY_APPS_SCRIPT
+
+Evidence Status Legend Used Throughout This Report:
+  - VERIFIED       : Directly confirmed from source inspection, checksum match,
+                     read-only test output, or live HTTP probe in this session.
+  - NOT VERIFIED   : Could not be directly inspected from this environment due
+                     to missing credentials, disk mounts, or external access.
+  - FAILED         : Check ran and returned a defect or failure condition.
+  - NOT APPLICABLE : Check does not apply to the observed system/boundary.
+
+================================================================================
+1. EXECUTIVE VERDICT
+================================================================================
+
+SELECTED RECOVERY PATH: PATH C — PHYSICAL STATE CANNOT BE VERIFIED [VERIFIED]
+
+Summary Verdict:
+1. SOURCE ROOT CAUSE [VERIFIED]:
+   The deterministic root cause of `BOOTSTRAP_READBACK_VERIFICATION_FAILED` is
+   confirmed in `apps_script/BootstrapOwnerHandler.js:1009-1031` (specifically
+   line 1021):
+     `String(verifiedAuth[0].must_change_password || '').trim().toLowerCase() !== 'false'`
+   `BootstrapOwnerHandler.js:964` writes `must_change_password: 'false'` into
+   `AuthUsers` via `SafeWriter.js:67` (`setValues([rowValues])`). Google Sheets
+   auto-coerces the string `'false'` to a native boolean `false`. On read-back
+   via `getValues()` (`ksFindRowsByColumn_`, lines 342-364), JavaScript
+   evaluates `false || ''` to `''` (empty string) because `false` is falsy.
+   Therefore `'' !== 'false'` is deterministically `true` on live Google Sheets,
+   triggering `ksQuarantineBootstrapState_` with
+   `BOOTSTRAP_READBACK_VERIFICATION_FAILED` AFTER both `Users` and `AuthUsers`
+   writes have already passed `SafeWriter` primary-key verification.
+
+2. INDIRECT LIVE BACKEND SIGNAL [VERIFIED]:
+   A live read-only probe of `GET https://kawad-swad-sales-dev.onrender.com/api/auth/bootstrap-status`
+   at `Mon, 30 Nov 2026 18:20:45 GMT` returned HTTP 200 with:
+     `{"initialized":true,"bootstrap_enabled":false,"status":"INITIALIZED",`
+     `"error_code":null,"storage_ready":true}`
+   Per `backend/app/routers/auth.py:116-148`, this proves the live Render backend
+   read both `Users` and `AuthUsers` from Google Sheets with `fresh=True` and
+   found AT LEAST ONE non-empty row in `Users` OR `AuthUsers`. However, because
+   line 140 uses a boolean OR (`if has_users or has_auth:`), this endpoint does
+   NOT reveal row counts, primary keys, cross-table completeness, or duplicates.
+
+3. PHYSICAL DATABASE / PROPERTIES / SQLITE / GIT ACCESS [NOT VERIFIED]:
+   This sandbox environment has NO Google Sheets service account credentials,
+   NO spreadsheet ID, NO Apps Script Web App URL or `.clasp.json`, NO access to
+   Render's persistent disk (`/var/data/kawad_swad`), and NO `.git` directory.
+   Consequently, physical rows in `Users`, `AuthUsers`, `IdAllocations`,
+   `AuditLog`, and `ExceptionRegister`, live Apps Script `ScriptProperties`, and
+   the live Render SQLite record for `TXN-8E1722C03A8C45` are ALL `NOT VERIFIED`.
+
+4. GOVERNANCE DECISION [VERIFIED]:
+   Under Mission 1 rules, because physical state cannot be directly verified,
+   the mandatory selection is `PATH C: PHYSICAL STATE CANNOT BE VERIFIED`.
+   NO reconciliation, record repair, quarantine clear, code edit, or bootstrap
+   retry has been executed. The Owner must first execute the read-only physical
+   inspection commands in Section 13 (Phase 0) to determine whether physical
+   state qualifies for Path A, Path B, or Path D, and then issue explicit
+   written approval before any state-changing operation.
+
+5. STANDALONE `doGet(e)` & `DatabaseReconciliationFix.js` PRESERVATION [VERIFIED]:
+   - `apps_script/WebAppBridge.js:748-816` ALREADY contains a standalone, safe,
+     read-only global `doGet(e)` handler that does not interfere with `doPost(e)`
+     (`lines 818-1143`) and exposes no secrets. No source file was modified
+     during this read-only mission.
+   - `apps_script/DatabaseReconciliationFix.js` (417 lines, SHA-256 verified)
+     is preserved completely untouched. It is a schema/header/legacy-tab
+     reconciliation utility, NOT a First-Owner transaction recovery mechanism.
+
+================================================================================
+2. REPOSITORY AND DEPLOYMENT EVIDENCE
+================================================================================
+
+2.1 Local Git State
+- `.git` directory presence: ABSENT (`git status` exited 128: `fatal: not a git repository`).
+- Active branch name: [NOT VERIFIED] (no `.git` directory in workspace snapshot).
+- Local `HEAD` commit hash: [NOT VERIFIED] (no `.git` directory).
+- Remote `origin/main` commit hash: [NOT VERIFIED] (no `.git` directory).
+- Working tree cleanliness (`git status`): [NOT VERIFIED] via Git; zero project
+  source files were modified during this mission [VERIFIED].
+
+2.2 Apps Script Workspace Inventory & SHA-256 Parity [VERIFIED]
+- Manifest file: `apps_script/SOURCE_INVENTORY_AND_SHA256.txt` (lines 1-51).
+- Total manifest files verified: 44 / 44 matched byte-for-byte (0 mismatched,
+  0 missing) [VERIFIED]:
+  - `apps_script/BootstrapOwnerHandler.js` (45,474 bytes)
+    SHA-256: `15e9026762a86855778928dbcb69686e72c4f6c86b657094e8d79708366084af` [VERIFIED MATCH]
+  - `apps_script/WebAppBridge.js` (51,155 bytes)
+    SHA-256: `2bd8cec4018f596d2e0308ebfc88a0801016abd7f87696097f15885afe2fd081` [VERIFIED MATCH]
+  - `apps_script/WebAppBridge_BootstrapIntegration.js` (15,836 bytes)
+    SHA-256: `621221586f073c1564b884abead5d1917fbfe06acc9500d935016f603c5331fa` [VERIFIED MATCH]
+  - `apps_script/IdAllocator.js` (5,044 bytes)
+    SHA-256: `c2066daea436b7f6704d2e2562eac927abff4131d2dafe2f834bdc8a0786b845` [VERIFIED MATCH]
+  - `apps_script/AuditAndExceptions.js` (10,341 bytes)
+    SHA-256: `04350e26bfe571d538347d6b32393f1ce2cc323177884ef6551cff55bbc76394` [VERIFIED MATCH]
+  - `apps_script/SafeWriter.js` (3,274 bytes)
+    SHA-256: `6c7492e06e65b7585e5dc266746264e9e1ef49302d0de4c8472ac0547b5bc24b` [VERIFIED MATCH]
+  - `apps_script/Config.js` (4,911 bytes)
+    SHA-256: `7d7fcbb3c66ac79ba3fb9529580ab9a5e5fb6f07a10579f51f98b7b4bd2a7bb9` [VERIFIED MATCH]
+  - `apps_script/DatabaseReconciliationFix.js` (15,240 bytes)
+    SHA-256: `9528f475e2ad962178cf4fd97a1a8f1c5d34b626d827dd99d321b1066fe09c91` [VERIFIED MATCH]
+- `doGet(e)` global entry point verification:
+  - `apps_script/WebAppBridge.js:748-816`: Public standalone global `doGet(e)`
+    confirmed present [VERIFIED]. Rejects non-health actions with fail-closed
+    HTTP 405 `METHOD_NOT_ALLOWED`; returns safe JSON health/status metadata
+    without exposing secrets, tokens, or private configuration.
+  - `apps_script/WebAppBridge.js:818-1143`: Single authoritative global
+    `doPost(e)` confirmed [VERIFIED]. No duplicate `doPost(e)` exists in
+    `WebAppBridge_BootstrapIntegration.js` [VERIFIED].
+
+2.3 Live Deployment Probes (Read-Only)
+- Render Backend `GET https://kawad-swad-sales-dev.onrender.com/health` [VERIFIED]:
+  - Timestamp: `Mon, 30 Nov 2026 18:20:45 GMT`
+  - HTTP Status: `200 OK`
+  - Response: `{"status":"ok","service":"kawad-swad-sales-dev",`
+    `"google_sheets_connected":true,"persistent_writes_enabled":true,`
+    `"storage_init_status":"connected","backend":{"status":"CONNECTED",`
+    `"service":"kawad-swad-sales-dev","version":"1.0.0"}}`
+- Render Backend `GET https://kawad-swad-sales-dev.onrender.com/api/health` [VERIFIED]:
+  - HTTP Status: `200 OK`, identical healthy JSON payload.
+- Render Backend `GET https://kawad-swad-sales-dev.onrender.com/api/auth/bootstrap-status` [VERIFIED]:
+  - Timestamp: `Mon, 30 Nov 2026 18:20:45 GMT`
+  - HTTP Status: `200 OK`
+  - Response: `{"initialized":true,"bootstrap_enabled":false,"status":"INITIALIZED",`
+    `"error_code":null,"message":"System is initialized. Sign in with your assigned credentials.",`
+    `"storage_ready":true}`
+- Render Frontend `HEAD/GET https://kawad-swad-sales-frontend.onrender.com` [VERIFIED]:
+  - HTTP Status: `200 OK`, `last-modified: Fri, 27 Nov 2026 18:33:43 UTC`,
+    HTML `<title>Kawad Swad Sales Management</title>`.
+- Live Deployed Apps Script Web App Parity: [NOT VERIFIED]
+  - Neither `APPS_SCRIPT_WEBAPP_URL` nor `.clasp.json` is present in this
+    environment; deployed Apps Script version parity against local `/apps_script`
+    cannot be directly confirmed from here.
+
+2.4 Isolated Automated Verification Suite (Prior Read-Only Runs) [VERIFIED]
+- Python unit/bootstrap/HMAC/security/CORS suite (`SALES_TESTING=1`): 66 tests PASSED.
+- Apps Script Node VM suite (`node backend/tests/test_apps_script_bootstrap_vm.mjs`):
+  7 test suites PASSED.
+  (Note: The Node VM harness simulates Google Sheets values as stored strings
+  and did NOT simulate Google Sheets' native string-to-boolean coercion of
+  `'false'` -> `false`, which is why the Step 8 defect passed offline tests.)
+
+================================================================================
+3. `Users` INSPECTION RESULTS
+================================================================================
+
+Tab Name: `Users`
+Direct Physical Inspection Status: [NOT VERIFIED] (no Google Sheets credentials
+or spreadsheet ID configured in this environment).
+
+Indirect Live Evidence [VERIFIED]:
+- `GET https://kawad-swad-sales-dev.onrender.com/api/auth/bootstrap-status`
+  returned `initialized: true`, `storage_ready: true`, `status: "INITIALIZED"`.
+- Per `backend/app/routers/auth.py:116-140`, this proves `Users` and `AuthUsers`
+  were successfully read live (`fresh=True`), and at least one non-empty row
+  exists across `Users` or `AuthUsers`.
+
+Code-Flow Expectation for `TXN-8E1722C03A8C45` [VERIFIED in source]:
+- `apps_script/BootstrapOwnerHandler.js:920-953` constructs a 25-column record
+  for `Users` with `user_id = USR-20261128-00001`, `role = 'OWNER_ADMIN'`,
+  `active = 'true'`, `created_by = USR-20261128-00001`.
+- `apps_script/BootstrapOwnerHandler.js:969-987` persists `Users` via
+  `ksBootstrapPersistRowLocked_` -> `SafeWriter.js:ksAppendAndVerifyRow_`, which
+  appends the row, flushes, and verifies `user_id` read-back. Had this failed,
+  the error code would have been `USERS_WRITE_FAILED_AFTER_ALLOCATION` (line 979),
+  NOT `BOOTSTRAP_READBACK_VERIFICATION_FAILED`.
+
+Required Physical Checks Pending Owner Execution (all [NOT VERIFIED]):
+- Exact total data row count in `Users` (expected: 1).
+- Presence of `user_id = USR-20261128-00001` (exact count = 1).
+- Non-blank `full_name` and `username` (presence only; redact PII in logs).
+- `role` value (expected: `OWNER_ADMIN`).
+- `active` value and raw cell type (expected: `TRUE` / `'true'`).
+- `created_at` / `updated_at` timestamp presence and `created_by = USR-20261128-00001`.
+- Absence of any second user row or blank/malformed rows.
+
+================================================================================
+4. `AuthUsers` INSPECTION RESULTS
+================================================================================
+
+Tab Name: `AuthUsers`
+Direct Physical Inspection Status: [NOT VERIFIED] (no Google Sheets credentials
+or spreadsheet ID configured in this environment).
+
+Indirect Live Evidence [VERIFIED]:
+- Same `/api/auth/bootstrap-status` live probe confirms `AuthUsers` was readable
+  and `has_users or has_auth` evaluated to `True` (`backend/app/routers/auth.py:117,139-140`).
+
+Code-Flow Expectation for `TXN-8E1722C03A8C45` [VERIFIED in source]:
+- `apps_script/BootstrapOwnerHandler.js:956-966` constructs a 9-column record:
+  `auth_id = AUTH-20261128-00001`, `user_id = USR-20261128-00001`,
+  `username`, `password_hash` (validated PBKDF2-SHA256 via `ksValidatePbkdf2Hash_`
+  at lines 213-223), `role = 'OWNER_ADMIN'`, `active = 'true'`, `created_at`,
+  `must_change_password = 'false'`, `sessions_revoked_at = ''`.
+- `apps_script/BootstrapOwnerHandler.js:989-1007` persists `AuthUsers` via
+  `ksBootstrapPersistRowLocked_` -> `SafeWriter.js:ksAppendAndVerifyRow_`, which
+  verifies `auth_id` read-back. Had this failed, the error code would have been
+  `PARTIAL_BOOTSTRAP_WRITE_AUTHUSERS_FAILED` (line 999), NOT
+  `BOOTSTRAP_READBACK_VERIFICATION_FAILED`.
+
+Required Physical Checks Pending Owner Execution (all [NOT VERIFIED]):
+- Exact total data row count in `AuthUsers` (expected: 1).
+- Presence of `auth_id = AUTH-20261128-00001` and `user_id = USR-20261128-00001`.
+- `username` matches `Users.username` (case-insensitive normalized).
+- `password_hash` format check ONLY: starts with `pbkdf2:sha256:` with 3 `$`-delimited
+  parts and valid iteration count (NEVER print or export the hash value).
+- `role` value (expected: `OWNER_ADMIN`).
+- `active` value and raw cell type (expected: `TRUE` / `'true'`).
+- `must_change_password` value and raw cell type (expected: Google Sheets native
+  boolean `FALSE` — confirming the exact coercion trigger).
+- `sessions_revoked_at` blank/empty.
+
+================================================================================
+5. `IdAllocations` INSPECTION RESULTS
+================================================================================
+
+Tab Name: `IdAllocations`
+Direct Physical Inspection Status: [NOT VERIFIED] (no Google Sheets access).
+
+Code-Flow Expectation for `TXN-8E1722C03A8C45` [VERIFIED in source]:
+- `apps_script/BootstrapOwnerHandler.js:864-916` allocates two canonical IDs
+  under the uninterrupted `ScriptLock` BEFORE Step 7 writes:
+  1. `Users` allocation: `ksBootstrapAllocateCanonicalIdLocked_(lock, 'Users', nonce)`
+     -> records `USR-20261128-00001` under the bootstrap request `nonce`.
+  2. `AuthUsers` allocation: `ksBootstrapAllocateCanonicalIdLocked_(lock, 'AuthUsers', nonce + ':AUTH')`
+     -> records `AUTH-20261128-00001` under `nonce + ':AUTH'`.
+- Allocation mechanism (`apps_script/IdAllocator.js:1-135`) persists each
+  allocation row into `IdAllocations` before returning the ID.
+
+Required Physical Checks Pending Owner Execution (all [NOT VERIFIED]):
+- Total row count in `IdAllocations`.
+- Exact rows matching `USR-20261128-00001` and `AUTH-20261128-00001`.
+- Recorded `nonce` (for `Users`) and `nonce + ':AUTH'` (for `AuthUsers`).
+- `created_at` timestamps and absence of duplicate allocations for the same
+  nonce or duplicate `USR-20261128-00001` / `AUTH-20261128-00001` IDs.
+
+================================================================================
+6. `AuditLog` INSPECTION RESULTS
+================================================================================
+
+Tab Name: `AuditLog`
+Direct Physical Inspection Status: [NOT VERIFIED] (no Google Sheets access).
+
+Code-Flow Expectation for `TXN-8E1722C03A8C45` [VERIFIED in source]:
+- In `apps_script/BootstrapOwnerHandler.js`, Step 9 (`ksBootstrapWriteAndVerifyAuditLocked_`,
+  lines 1033-1046) executes ONLY AFTER Step 8 (`lines 1009-1031`) passes.
+- Because Step 8 returned early at lines 1023-1030 with
+  `BOOTSTRAP_READBACK_VERIFICATION_FAILED`, Step 9 NEVER executed during this
+  transaction.
+- Therefore, no `BOOTSTRAP_FIRST_OWNER` confirmation row is expected in
+  `AuditLog` for `USR-20261128-00001` / `TXN-8E1722C03A8C45` (must be confirmed
+  physically by Owner). Note that if Path A is later selected after physical
+  verification, a governed Owner reconciliation audit entry will be required to
+  close the audit trail gap.
+
+================================================================================
+7. `ExceptionRegister` INSPECTION RESULTS
+================================================================================
+
+Tab Name: `ExceptionRegister`
+Direct Physical Inspection Status: [NOT VERIFIED] (no Google Sheets access).
+
+Code-Flow Expectation for `TXN-8E1722C03A8C45` [VERIFIED in source]:
+- `apps_script/BootstrapOwnerHandler.js:1023-1030` calls
+  `ksQuarantineBootstrapState_` (ScriptProperties quarantine) and returns the
+  structured `RECOVERY_REQUIRED` JSON response directly. Unlike the generic
+  post-mutation `catch` block in `apps_script/WebAppBridge.js:1085-1111`,
+  Step 8 of `BootstrapOwnerHandler.js` does NOT itself append a row to
+  `ExceptionRegister`.
+- However, downstream backend or bridge exception handlers may or may not have
+  logged an entry; physical inspection of `ExceptionRegister` for any rows
+  referencing `TXN-8E1722C03A8C45`, `USR-20261128-00001`, or
+  `BOOTSTRAP_READBACK_VERIFICATION_FAILED` is still required [NOT VERIFIED].
+
+================================================================================
+8. APPS SCRIPT RECOVERY PROPERTY STATUS
+================================================================================
+
+Direct Physical Inspection Status: [NOT VERIFIED] (no Apps Script runtime or
+`.clasp.json` in this environment).
+
+Code-Level Deterministic State After `ksQuarantineBootstrapState_`
+(`apps_script/BootstrapOwnerHandler.js:562-573`, called from line 1023) [VERIFIED in source]:
+
+1. `KS_OWNER_BOOTSTRAP_TOKEN_HASH`
+   - Physical status: [NOT VERIFIED]
+   - Expected state from code: DELETED / ABSENT (`line 571`: `props.deleteProperty(KS_BOOTSTRAP_PROP_TOKEN_HASH)`).
+   - Security note: Never print or log the hash value if present.
+
+2. `KS_OWNER_BOOTSTRAP_EXPIRES_AT`
+   - Physical status: [NOT VERIFIED]
+   - Expected state from code: DELETED / ABSENT (`line 572`: `props.deleteProperty(KS_BOOTSTRAP_PROP_EXPIRES_AT)`).
+
+3. `KS_OWNER_BOOTSTRAP_RECOVERY_REQUIRED`
+   - Physical status: [NOT VERIFIED]
+   - Expected state from code: SET to `'true'` (`line 564`).
+   - Operational effect (`lines 613-622`): Fails closed immediately on any
+     subsequent `BOOTSTRAP_FIRST_OWNER` call with HTTP 409 `RECOVERY_REQUIRED`.
+
+4. `KS_OWNER_BOOTSTRAP_RECOVERY_REASON`
+   - Physical status: [NOT VERIFIED]
+   - Expected state from code: SET to `'BOOTSTRAP_READBACK_VERIFICATION_FAILED'`
+     (`line 565`, passed from line 1023).
+
+5. `KS_OWNER_BOOTSTRAP_COMPLETED`
+   - Physical status: [NOT VERIFIED]
+   - Expected state from code: UNSET / ABSENT (Step 10 completion latch at line
+     1053 was never reached because Step 8 returned early at line 1024).
+
+Additional Quarantine & In-Progress Properties (`lines 544-570`) [VERIFIED in source]:
+- `KS_OWNER_BOOTSTRAP_NONCE`: expected SET to the incident request nonce (`line 566`).
+- `KS_OWNER_BOOTSTRAP_PAYLOAD_HASH`: expected SET to request payload hash (`line 567`).
+- `KS_OWNER_BOOTSTRAP_USER_ID`: expected SET to `'USR-20261128-00001'` (`line 568`).
+- `KS_OWNER_BOOTSTRAP_IN_PROGRESS*` (4 properties): expected DELETED by
+  `ksClearBootstrapInProgressProps_` (`line 570`).
+
+Existing Apps Script Recovery / Quarantine-Clearing Utility Check [VERIFIED]:
+- Repository-wide inspection of `apps_script/BootstrapOwnerHandler.js`,
+  `apps_script/WebAppBridge.js`, `apps_script/WebAppBridge_BootstrapIntegration.js`,
+  and `apps_script/DatabaseReconciliationFix.js` confirms NO automated Apps
+  Script function or Web App endpoint currently exists to clear
+  `KS_OWNER_BOOTSTRAP_RECOVERY_REQUIRED` or promote quarantine to
+  `KS_OWNER_BOOTSTRAP_COMPLETED = 'true'`.
+- `apps_script/DatabaseReconciliationFix.js` (lines 1-417) is strictly a
+  workbook schema/header hydration and legacy-tab archival tool (requiring
+  `OWNER_ADMIN` and confirmation phrase `"RECONCILE_DISPOSABLE_OR_STAGING_DB"`
+  at line 135). It does NOT touch bootstrap ScriptProperties or transaction
+  quarantine state.
+
+================================================================================
+9. SQLITE TRANSACTION COORDINATOR STATUS (`TXN-8E1722C03A8C45`)
+================================================================================
+
+Live Render SQLite Database Status: [NOT VERIFIED]
+- `/var/data/kawad_swad` does NOT exist in this sandbox container.
+- All SQLite/database environment variables (`SALES_DB_PATH`, `ERP_TXN_DB_PATH`,
+  `SQLITE_DB_PATH`, `DATABASE_URL`) are `UNSET` in this environment.
+- Therefore, the live Render SQLite row for `TXN-8E1722C03A8C45` (exact `nonce`,
+  `lifecycle_state`, `allocated_id`, `recovery_decision`, `error_code`,
+  `attempt_count`, `step_history_json`, timestamps) could NOT be directly
+  queried from here.
+
+Local Sandbox `/tmp/kawad_swad_tx_coord.db` Check (Read-Only) [VERIFIED]:
+- File exists locally (`53,248 bytes`, mtime `2026-11-30T18:03:33Z`) — artifact
+  of local isolated unit testing, NOT the live Render database.
+- Row counts verified via read-only SQLite URI (`mode=ro`):
+  - `governed_transactions`: 0 rows
+  - `idempotency_locks`: 0 rows
+  - `owner_bootstrap_attempts`: 0 rows
+  - `approval_reservations`: 0 rows
+  - `credit_reservations`: 0 rows
+- Confirmed `TXN-8E1722C03A8C45` is NOT present in local sandbox SQLite.
+
+Existing Authorized Backend Reconciliation Mechanisms [VERIFIED in source]:
+1. `TransactionCoordinator.mark_transaction_reconciled()`
+   (`backend/app/accounting/transaction_coordinator.py:1375-1412`):
+   - Transitions `UNKNOWN`, `RECOVERY_REQUIRED`, or `PENDING` -> `RECONCILED`
+     under `TransitionAuthority.RECONCILIATION` (`backend/app/transaction_safety.py:649-667`).
+   - Sets `bridge_status = "CONFIRMED"`, `recovery_decision = "RECONCILED_BY_OPERATOR"`,
+     clears lease, records `actor_user_id`, `resolution_notes`, and optional
+     `final_allocated_id`. Cannot overwrite `COMMITTED` or `RECONCILED`.
+2. `GET /api/v2/transactions/unresolved` (`backend/app/routers/v2_erp.py:1362-1394`):
+   - `OWNER_ADMIN`-only read-only listing of `UNKNOWN` / `RECOVERY_REQUIRED` /
+     `PENDING` transactions from SQLite.
+3. `POST /api/v2/transactions/{nonce}/reconcile` (`backend/app/routers/v2_erp.py:1397-1506`):
+   - `OWNER_ADMIN`-only controlled reconciliation endpoint.
+   - Requires authenticated `OWNER_ADMIN` Bearer token, `{nonce}` path param,
+     `resolution_notes` (5-500 chars), and optional `final_allocated_id`.
+   - Calls `tx_coordinator.mark_transaction_reconciled(...)` and records an
+     explicit `RECONCILE_TRANSACTION` event via `db.log_transaction_audit(...)`
+     (`lines 1487-1497`).
+4. `AppsScriptBridge.recover_transaction()` (`backend/app/apps_script_bridge.py:1690-1840+`)
+   and `GET /api/v2/transactions/{nonce}/status` (`backend/app/routers/v2_erp.py:1325-1354`):
+   - Read-only authoritative Sheets lookup (`IdAllocations`, `AuditLog`, target
+     tabs) for transaction outcome verification.
+
+================================================================================
+10. VERIFIED ROOT CAUSE (SECTION 7 QUESTIONS ANSWERED)
+================================================================================
+
+Target Defect: `apps_script/BootstrapOwnerHandler.js:1009-1031` (specifically line 1021)
+Source Verification Status: [VERIFIED]
+Physical Sheet Value Verification Status: [NOT VERIFIED]
+
+Exact Faulty Code (`apps_script/BootstrapOwnerHandler.js:1014-1022`):
+  if (
+    verifiedUsers.length !== 1 ||
+    verifiedAuth.length !== 1 ||
+    String(verifiedUsers[0].role || '').trim().toUpperCase() !== 'OWNER_ADMIN' ||
+    String(verifiedAuth[0].role || '').trim().toUpperCase() !== 'OWNER_ADMIN' ||
+    String(verifiedAuth[0].auth_id || '').trim() !== authId ||
+    String(verifiedAuth[0].active || '').trim().toLowerCase() !== 'true' ||
+    String(verifiedAuth[0].must_change_password || '').trim().toLowerCase() !== 'false'
+  ) {
+    ksQuarantineBootstrapState_(props, nonce, payloadHash, userId, 'BOOTSTRAP_READBACK_VERIFICATION_FAILED');
+
+Point-by-Point Root Cause Answers:
+
+1. Does Google Sheets Boolean coercion explain the failure?
+   -> YES [VERIFIED in source; physical cell type NOT VERIFIED].
+   `authRecord` writes `active: 'true'` (line 962) and
+   `must_change_password: 'false'` (line 964) via `SafeWriter.js:67`
+   (`sheet.getRange(targetRow, 1, 1, rowValues.length).setValues([rowValues])`).
+   Google Sheets automatically parses string literals `'true'` and `'false'`
+   into native Boolean cells (`TRUE` / `FALSE`). On read-back via `getValues()`
+   (`ksFindRowsByColumn_`, `BootstrapOwnerHandler.js:351`),
+   `verifiedAuth[0].must_change_password` is native JavaScript boolean `false`.
+   Because `false` is falsy in JavaScript:
+     - `false || ''` evaluates to `''` (empty string)
+     - `String(false || '').trim().toLowerCase()` evaluates to `''`
+     - `'' !== 'false'` evaluates to `true` -> DETERMINISTIC FAILURE.
+   (Note: `true || ''` evaluates to `true` -> `'true'`, so line 1020 only fails
+   if `active` were `false`; line 1021 ALWAYS fails on real Google Sheets. By
+   contrast, `WebAppBridge.js:678-703` implements `ksNormalizeReadbackVal_`
+   which safely handles `typeof val === 'boolean'`, but `BootstrapOwnerHandler.js`
+   did not use it.)
+
+2. Were `Users` and `AuthUsers` already written before the failure?
+   -> IN CODE EXECUTION ORDER: YES [VERIFIED]; PHYSICALLY IN LIVE SHEET: [NOT VERIFIED].
+   Step 7 (`lines 969-1007`) writes `Users` (lines 970-977) with `SafeWriter`
+   PK read-back on `user_id`, and then writes `AuthUsers` (lines 990-997) with
+   `SafeWriter` PK read-back on `auth_id`. Any error in either write returns
+   `USERS_WRITE_FAILED_AFTER_ALLOCATION` (line 982) or
+   `PARTIAL_BOOTSTRAP_WRITE_AUTHUSERS_FAILED` (line 1002). Reaching Step 8
+   (line 1009) proves both `SafeWriter` calls returned without throwing, and
+   the live Render `/api/auth/bootstrap-status` probe (`initialized: true`)
+   provides corroborating indirect evidence that at least one row persisted.
+   Physical verification of both rows is still mandatory before Path A.
+
+3. Does the verification function read the expected headers?
+   -> YES [VERIFIED].
+   Step 1 (`lines 658-662`) runs `ksVerifyExactHeaders_` (`lines 231-277`)
+   against all 25 canonical `Users` headers (`KS_USERS_REQUIRED_HEADERS`) and
+   all 9 canonical `AuthUsers` headers (`KS_AUTH_USERS_REQUIRED_HEADERS`), and
+   Step 8 (`lines 1012-1013`) passes `usersHeaderCheck.headers` and
+   `authHeaderCheck.headers` directly into `ksFindRowsByColumn_`.
+
+4. Does row lookup use the correct primary keys?
+   -> YES [VERIFIED].
+   `SafeWriter` verifies `user_id` on `Users` (`line 975`) and `auth_id` on
+   `AuthUsers` (`line 995`). Step 8 (`lines 1012-1013`) looks up both `Users`
+   and `AuthUsers` by `user_id === userId` (`USR-20261128-00001`), and line
+   1019 explicitly verifies `verifiedAuth[0].auth_id === authId`
+   (`AUTH-20261128-00001`).
+
+5. Does read-back use the same spreadsheet and tab as the write?
+   -> YES [VERIFIED].
+   Both Step 7 writes and Step 8 reads operate on the exact same `ss`
+   (`SpreadsheetApp.getActiveSpreadsheet()`, line 635) and the exact same
+   `usersSheet = ss.getSheetByName('Users')` / `authSheet = ss.getSheetByName('AuthUsers')`
+   handles (`lines 645-646`) immediately after `SpreadsheetApp.flush()`
+   (`line 1010`), all inside one uninterrupted `ScriptLock`.
+
+6. Could any other verification condition at lines 1015-1021 have caused the failure?
+   -> POSSIBLE IN THEORY [NOT VERIFIED physically], THOUGH LINE 1021 GUARANTEES
+   FAILURE REGARDLESS.
+   The other 6 clauses in lines 1015-1020 (`verifiedUsers.length !== 1`,
+   `verifiedAuth.length !== 1`, `Users.role !== 'OWNER_ADMIN'`,
+   `AuthUsers.role !== 'OWNER_ADMIN'`, `AuthUsers.auth_id !== authId`,
+   `AuthUsers.active !== 'true'`) are combined with `||` in one `if` statement
+   that emits the single error code `BOOTSTRAP_READBACK_VERIFICATION_FAILED`.
+   Because physical rows have not been inspected, an additional defect (such as
+   a pre-existing duplicate row or unexpected cell format) cannot be ruled out
+   without physical inspection. However, even with 100% valid rows in both tabs,
+   line 1021 alone deterministically triggers this exact error on real Google Sheets.
+
+================================================================================
+11. DUPLICATE AND INTEGRITY CHECKS
+================================================================================
+
+Direct Physical Integrity Scan Status: [NOT VERIFIED] (requires Google Sheets access).
+
+Existing Authoritative Read-Only Integrity Audit Tool [VERIFIED in source]:
+- `backend/scripts/audit_users.py` -> calls `audit_user_reconciliation()`
+  (`backend/app/user_service.py:169-250+`), which performs a non-destructive
+  live read (`fresh=True`) of `Users` and `AuthUsers` and checks:
+  - Orphaned `Users` profiles or orphaned `AuthUsers` credentials
+  - Duplicate `user_id` rows in `Users` and `AuthUsers`
+  - Duplicate `auth_id` rows in `AuthUsers`
+  - Duplicate normalized `username` values
+  - Username, role, and active-status mismatches across `Users` <-> `AuthUsers`
+  - Malformed booleans, invalid roles, blank IDs, and malformed `password_hash`
+  - Incomplete or placeholder Owner profiles.
+
+Backend Login Compatibility with Native Google Sheets Booleans [VERIFIED in source]:
+- `backend/app/auth.py:45-60` (`is_account_active`): explicitly handles native
+  Python `bool` (`True`/`False`), `int` (`1`), and case-insensitive strings
+  (`'true'`, `'1'`, `'yes'`, `'active'`). Does NOT suffer from the JS `false || ''` bug.
+- `backend/app/routers/auth.py:85`:
+  `must_change = str(row.get("must_change_password", "false")).strip().lower() == "true"`
+  safely evaluates Python `False` -> `"False"` -> `"false"` -> `False`.
+- Implication: If physical inspection confirms `USR-20261128-00001` and
+  `AUTH-20261128-00001` are intact and valid (Path A), the backend login path
+  (`POST /api/auth/login`) is already compatible with Google Sheets' native
+  boolean `TRUE`/`FALSE` cell values.
+
+Pending Physical Duplicate Checks (must be confirmed in Phase 0 — all [NOT VERIFIED]):
+- `Users`: confirm exact count of `USR-20261128-00001` = 1; total data rows = 1.
+- `AuthUsers`: confirm exact count of `AUTH-20261128-00001` = 1 and
+  `user_id = USR-20261128-00001` = 1; total data rows = 1.
+- `IdAllocations`: confirm no duplicate allocation rows for the incident nonce,
+  `USR-20261128-00001`, or `AUTH-20261128-00001`.
+- `AuditLog` & `ExceptionRegister`: confirm exact count of rows referencing
+  `TXN-8E1722C03A8C45` or `USR-20261128-00001`.
+
+================================================================================
+12. SELECTED RECOVERY PATH
+================================================================================
+
+SELECTED PATH: PATH C — PHYSICAL STATE CANNOT BE VERIFIED [VERIFIED]
+
+Justification:
+- Direct read-only access to Google Sheets (`Users`, `AuthUsers`, `IdAllocations`,
+  `AuditLog`, `ExceptionRegister`), Apps Script `ScriptProperties`, Render
+  SQLite (`TXN-8E1722C03A8C45`), and Git commit metadata is unavailable from
+  this sandbox environment.
+- Although the source-code root cause (`BootstrapOwnerHandler.js:1021`) is
+  100% verified and the live Render `/api/auth/bootstrap-status` endpoint
+  indirectly confirms at least one row exists in `Users` or `AuthUsers`,
+  governance prohibits assuming physical completeness or executing any repair
+  without verified physical inspection evidence.
+
+Decision Routing Criteria Once Owner Supplies Phase 0 Physical Evidence:
+- Route to PATH A (Owner Account Exists and Is Valid) ONLY IF ALL hold:
+  1. `Users` has exactly 1 row (`USR-20261128-00001`, `role = OWNER_ADMIN`,
+     `active = TRUE/'true'`, non-blank `full_name` & `username`).
+  2. `AuthUsers` has exactly 1 row (`AUTH-20261128-00001`,
+     `user_id = USR-20261128-00001`, matching `username`, valid PBKDF2-SHA256
+     hash format, `role = OWNER_ADMIN`, `active = TRUE/'true'`,
+     `must_change_password = FALSE/'false'`).
+  3. `IdAllocations` has matching single allocations for `USR-20261128-00001`
+     and `AUTH-20261128-00001` with no conflicting duplicates.
+  4. `audit_users.py` reports `healthy: true` / zero reconciliation issues.
+  5. Apps Script `ScriptProperties` confirms `KS_OWNER_BOOTSTRAP_RECOVERY_REQUIRED = 'true'`
+     with reason `BOOTSTRAP_READBACK_VERIFICATION_FAILED`, token properties deleted.
+  6. Render SQLite confirms `TXN-8E1722C03A8C45` is in `RECOVERY_REQUIRED`
+     referencing `USR-20261128-00001`.
+- Route to PATH B (Partial Write Exists) IF only one of `Users` or `AuthUsers`
+  was written, or if `IdAllocations` exists with missing `Users`/`AuthUsers` rows.
+- Route to PATH D (Corrupted, Duplicate, or Conflicting State) IF duplicates,
+  mismatched IDs/usernames, invalid role/hash, or unexpected rows exist.
+
+================================================================================
+13. EXACT PROPOSED RECONCILIATION SEQUENCE (NON-EXECUTING — AWAITING OWNER APPROVAL)
+================================================================================
+
+*** STOP CONDITION: NONE OF THE STEPS BELOW HAVE BEEN EXECUTED. ***
+*** DO NOT EXECUTE ANY STATE-CHANGING STEP WITHOUT OWNER WRITTEN APPROVAL. ***
+
+--------------------------------------------------------------------------------
+PHASE 0: MANDATORY READ-ONLY PHYSICAL EVIDENCE COLLECTION (OWNER / RENDER / GAS)
+--------------------------------------------------------------------------------
+Step 0.1 — Run existing read-only user reconciliation audit in Render Shell:
+  `PYTHONPATH=backend python3 backend/scripts/audit_users.py`
+  Confirm: `execution_status`, `healthy`, `total_users_count`,
+  `total_auth_users_count`, and zero issues (do not expose PII or hashes).
+
+Step 0.2 — Inspect live Render SQLite transaction coordinator (read-only):
+  In Render Shell, query the active SQLite DB path (from `SALES_DB_PATH` /
+  `/var/data/kawad_swad/...`) using read-only URI (`mode=ro`) for:
+  - `SELECT transaction_id, nonce, action, target_tab, lifecycle_state, bridge_status, allocated_id, error_code, recovery_decision, attempt_count, created_at, updated_at FROM governed_transactions WHERE transaction_id = 'TXN-8E1722C03A8C45' OR action = 'BOOTSTRAP_FIRST_OWNER';`
+  Record the exact `nonce` (needed if Path A invokes `/api/v2/transactions/{nonce}/reconcile`).
+
+Step 0.3 — Inspect Google Sheets tabs (read-only in Google Sheets UI or service-account script):
+  Capture row counts and redacted field statuses (never export PII/hashes) for:
+  - `Users` (confirm `USR-20261128-00001`, role, active, row count)
+  - `AuthUsers` (confirm `AUTH-20261128-00001`, `user_id`, role, active,
+    `must_change_password` raw boolean `FALSE`, PBKDF2 prefix check only, row count)
+  - `IdAllocations` (confirm rows for `USR-20261128-00001` & `AUTH-20261128-00001` and nonces)
+  - `AuditLog` (confirm whether any `BOOTSTRAP_FIRST_OWNER` or `USR-20261128-00001` entry exists)
+  - `ExceptionRegister` (confirm whether any `TXN-8E1722C03A8C45` or `BOOTSTRAP_READBACK_VERIFICATION_FAILED` row exists).
+
+Step 0.4 — Inspect Apps Script `ScriptProperties` (read-only in Apps Script Editor -> Project Settings -> Script Properties):
+  Verify presence/state (without exposing secrets/hashes) of:
+  - `KS_OWNER_BOOTSTRAP_TOKEN_HASH` (expect ABSENT)
+  - `KS_OWNER_BOOTSTRAP_EXPIRES_AT` (expect ABSENT)
+  - `KS_OWNER_BOOTSTRAP_RECOVERY_REQUIRED` (expect `'true'`)
+  - `KS_OWNER_BOOTSTRAP_RECOVERY_REASON` (expect `'BOOTSTRAP_READBACK_VERIFICATION_FAILED'`)
+  - `KS_OWNER_BOOTSTRAP_COMPLETED` (expect ABSENT)
+  - `KS_OWNER_BOOTSTRAP_USER_ID` (expect `'USR-20261128-00001'`)
+  - `KS_OWNER_BOOTSTRAP_NONCE` (confirm matches SQLite `nonce`).
+
+Step 0.5 — Inspect Git & Apps Script Deployment Parity:
+  - On GitHub/Codespaces: run `git branch --show-current`, `git rev-parse HEAD`,
+    `git rev-parse origin/main`, `git status -sb`.
+  - In Apps Script Editor: verify deployed Web App Version 5+ contains
+    `BootstrapOwnerHandler.js` and `WebAppBridge.js` (including global `doGet(e)`).
+
+--------------------------------------------------------------------------------
+PHASE 1 (CONDITIONAL — ONLY IF PHASE 0 PROVES PATH A & OWNER APPROVES)
+--------------------------------------------------------------------------------
+Step 1.1 — Verify Render Environment Bootstrap Window Is Disabled:
+  Confirm `SALES_OWNER_BOOTSTRAP_ENABLED` is `false` (or unset) and temporary
+  `SALES_OWNER_BOOTSTRAP_SECRET` / `SALES_OWNER_BOOTSTRAP_EXPIRES_AT` are removed
+  in Render environment variables so no bootstrap re-attempt is possible.
+
+Step 1.2 — Controlled Owner Authentication Verification:
+  Owner signs in ONCE via `POST https://kawad-swad-sales-dev.onrender.com/api/auth/login`
+  using the Owner credentials established for `USR-20261128-00001` to verify
+  PBKDF2 password verification, `OWNER_ADMIN` role token minting, and `GET /api/auth/me`.
+
+Step 1.3 — Reconcile SQLite Transaction Coordinator Using Existing Authorized API:
+  Using the verified `OWNER_ADMIN` Bearer token from Step 1.2 and the exact
+  `nonce` obtained in Step 0.2:
+  1. Call `GET https://kawad-swad-sales-dev.onrender.com/api/v2/transactions/unresolved`
+     to confirm `TXN-8E1722C03A8C45` is listed in `RECOVERY_REQUIRED`.
+  2. Call `POST https://kawad-swad-sales-dev.onrender.com/api/v2/transactions/{nonce}/reconcile`
+     (`backend/app/routers/v2_erp.py:1397-1506`) with JSON body:
+     ```json
+     {
+       "resolution_notes": "Verified Users (USR-20261128-00001), AuthUsers (AUTH-20261128-00001), and IdAllocations intact after Apps Script Step 8 boolean coercion readback defect; Owner login confirmed.",
+       "final_allocated_id": "USR-20261128-00001"
+     }
+     ```
+     This transitions `TXN-8E1722C03A8C45` from `RECOVERY_REQUIRED` -> `RECONCILED`
+     under `TransitionAuthority.RECONCILIATION` and records a `RECONCILE_TRANSACTION`
+     audit entry (`backend/app/routers/v2_erp.py:1487-1497`).
+
+Step 1.4 — Owner-Controlled Apps Script `ScriptProperties` Closure (Manual / Approved):
+  Because no automated Apps Script quarantine-clear endpoint exists in the
+  current codebase, ONLY after Steps 1.2 and 1.3 succeed, the Owner updates
+  Script Properties in the bound Apps Script Project Settings:
+  - Set `KS_OWNER_BOOTSTRAP_COMPLETED` = `'true'`
+  - Set `KS_OWNER_BOOTSTRAP_COMPLETED_AT` = `<UTC ISO timestamp of reconciliation>`
+  - Delete `KS_OWNER_BOOTSTRAP_RECOVERY_REQUIRED`
+  - Delete `KS_OWNER_BOOTSTRAP_RECOVERY_REASON`
+  - Confirm `KS_OWNER_BOOTSTRAP_TOKEN_HASH` and `KS_OWNER_BOOTSTRAP_EXPIRES_AT`
+    remain ABSENT, and `KS_OWNER_BOOTSTRAP_USER_ID` = `'USR-20261128-00001'`.
+
+Step 1.5 — Separate Future Code Defect Remediation (NOT Part of Reconciliation):
+  Under a separate Owner-approved engineering change (after reconciliation is
+  closed), fix `apps_script/BootstrapOwnerHandler.js:1020-1021` to use a
+  boolean-safe normalizer (e.g., `val === true || String(val).trim().toLowerCase() === 'true'`
+  and `val === false || String(val).trim().toLowerCase() === 'false'`, matching
+  `ksNormalizeReadbackVal_` in `WebAppBridge.js:678-703`) and add a Node VM
+  regression test simulating Google Sheets' native boolean coercion (`true`/`false`).
+
+--------------------------------------------------------------------------------
+PHASE 1 ALTERNATIVE (CONDITIONAL — IF PHASE 0 PROVES PATH B OR PATH D)
+--------------------------------------------------------------------------------
+- STOP immediately. Do NOT retry `BOOTSTRAP_FIRST_OWNER` and do NOT manually
+  delete spreadsheet rows ad-hoc.
+- Present the exact Phase 0 row findings to the Owner and independent auditor
+  to authorize a dedicated, audited remediation mission before any database
+  modification.
+
+================================================================================
+14. RISKS AND UNRESOLVED QUESTIONS
+================================================================================
+
+1. LIVE BOOTSTRAP-STATUS ALREADY REPORTS `INITIALIZED` [VERIFIED RISK]:
+   `GET https://kawad-swad-sales-dev.onrender.com/api/auth/bootstrap-status`
+   currently returns `initialized: true`. If physical inspection shows Path B
+   (e.g., `Users` written without `AuthUsers`), the frontend will display the
+   login screen while no valid login credential exists. Conversely, if Path A
+   holds, the Owner account is already live in Sheets while Apps Script remains
+   in quarantine and SQLite holds `TXN-8E1722C03A8C45` in `RECOVERY_REQUIRED`.
+
+2. NO AUTOMATED APPS SCRIPT QUARANTINE-CLEAR MECHANISM [VERIFIED GAP]:
+   `BootstrapOwnerHandler.js` intentionally locks `KS_OWNER_BOOTSTRAP_RECOVERY_REQUIRED = 'true'`
+   permanently until Owner intervention, and no Apps Script endpoint clears it.
+   Any ScriptProperties change in Step 1.4 must be performed carefully by the
+   Owner so `KS_OWNER_BOOTSTRAP_COMPLETED = 'true'` is set atomically before or
+   alongside removing `KS_OWNER_BOOTSTRAP_RECOVERY_REQUIRED` (otherwise an open
+   window would exist if the bootstrap env vars were still enabled).
+
+3. UNPATCHED BOOLEAN COERCION DEFECT IN `BootstrapOwnerHandler.js:1021` [VERIFIED RISK]:
+   Any attempt to re-run `BOOTSTRAP_FIRST_OWNER` against live Google Sheets
+   without first patching `BootstrapOwnerHandler.js:1020-1021` and redeploying
+   Apps Script will deterministically fail again with
+   `BOOTSTRAP_READBACK_VERIFICATION_FAILED`.
+
+4. MISSING `BOOTSTRAP_FIRST_OWNER` AUDIT ENTRY [VERIFIED CODE-FLOW GAP]:
+   Because Step 8 failed before Step 9 (`lines 1035-1046`), `AuditLog` likely
+   has no initial `BOOTSTRAP_FIRST_OWNER` row for `USR-20261128-00001`. Step 1.3
+   partially mitigates this by recording `RECONCILE_TRANSACTION` via
+   `db.log_transaction_audit`, and the Owner should decide whether a separate
+   audited reconciliation note is also needed in `AuditLog`.
+
+5. UNKNOWN RENDER SQLITE PERSISTENCE CONFIGURATION [UNRESOLVED]:
+   Because Render's environment variables and disk mount (`/var/data/kawad_swad`)
+   cannot be inspected from this sandbox, it is unverified whether
+   `TXN-8E1722C03A8C45` still persists across Render restarts or whether the
+   live Render instance has restarted since `2026-11-28`.
+
+6. UNVERIFIED APPS SCRIPT DEPLOYMENT VERSION PARITY [UNRESOLVED]:
+   The local `/apps_script` folder matches `SOURCE_INVENTORY_AND_SHA256.txt`
+   (44/44 files, including `doGet(e)` in `WebAppBridge.js:748-816`), but
+   whether the live bound Apps Script deployment (Version 5+) matches these
+   exact SHA-256 digests is unverified from this environment.
+
+7. UNRESOLVED NONCE & EXACT `ExceptionRegister` CONTENT [UNRESOLVED]:
+   The exact `nonce` associated with `TXN-8E1722C03A8C45` and whether any
+   downstream handler recorded an `ExceptionRegister` entry can only be
+   confirmed during Phase 0.
+
+================================================================================
+15. EVIDENCE LIMITATIONS
+================================================================================
+
+The following system boundaries were verified ABSENT or UNSET in this execution
+environment (`2026-11-30T18:20:42Z`), making direct physical inspection
+impossible from here:
+
+1. Environment Variables — ALL `UNSET` [VERIFIED]:
+   `GOOGLE_SHEETS_SPREADSHEET_ID`, `GOOGLE_SPREADSHEET_ID`, `SPREADSHEET_ID`,
+   `GOOGLE_SERVICE_ACCOUNT_JSON`, `GOOGLE_APPLICATION_CREDENTIALS`,
+   `APPS_SCRIPT_WEBAPP_URL`, `KS_APPS_SCRIPT_URL`, `APPS_SCRIPT_HMAC_SECRET`,
+   `KS_HMAC_SECRET`, `KS_OWNER_BOOTSTRAP_TOKEN`, `OWNER_BOOTSTRAP_TOKEN`,
+   `SALES_DB_PATH`, `ERP_TXN_DB_PATH`, `SQLITE_DB_PATH`, `DATABASE_URL`,
+   `RENDER`, `RENDER_SERVICE_ID`, `RENDER_GIT_COMMIT`, `JWT_SECRET`, `SECRET_KEY`.
+
+2. Local Configuration & Credential Files — ALL `ABSENT` [VERIFIED]:
+   - `.git` (absent -> Git branch, `HEAD`, `origin/main`, and `git status`
+     are `NOT VERIFIED`)
+   - `.env`, `.env.local`, `backend/.env` (absent)
+   - `.clasp.json`, `apps_script/.clasp.json` (absent -> live Apps Script
+     project files and ScriptProperties are `NOT VERIFIED`)
+   - `/etc/secrets/sales-service-account.json` (absent -> live Google Sheets
+     tabs `Users`, `AuthUsers`, `IdAllocations`, `AuditLog`, `ExceptionRegister`
+     are `NOT VERIFIED`)
+   - `/var/data/kawad_swad` (absent -> live Render SQLite DB for
+     `TXN-8E1722C03A8C45` is `NOT VERIFIED`; `/tmp/kawad_swad_tx_coord.db`
+     contains only empty local test tables).
+
+3. Live Authenticated API Access — NOT PERFORMED [GOVERNANCE & ACCESS]:
+   No Owner credentials, JWT tokens, HMAC secrets, or bootstrap tokens exist
+   in this environment, and Mission 1 strictly forbids login attempts or any
+   mutating requests. Only safe, public, unauthenticated read-only probes
+   (`/health`, `/api/health`, `/api/auth/bootstrap-status`, and frontend `HEAD/GET`)
+   were performed.
+
+================================================================================
+END OF FORENSIC RECONCILIATION REPORT — AWAITING OWNER PHYSICAL EVIDENCE & APPROVAL
+================================================================================
