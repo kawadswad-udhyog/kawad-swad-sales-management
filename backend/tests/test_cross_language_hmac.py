@@ -1031,8 +1031,10 @@ process.stdout.write(JSON.stringify({ responses, sheetsData, lockEvents, flushCo
         Node VM executing actual Apps Script files -> in-memory Google Sheets ->
         Python read-back verification, IdAllocations, and AuditLog. Zero live workbook writes.
         """
+        import tempfile
         from unittest.mock import patch
         import app.apps_script_bridge as bridge_mod
+        from app.accounting.transaction_coordinator import TransactionCoordinator
 
         bridge = AppsScriptBridge()
         captured_vm_out = {}
@@ -1074,23 +1076,31 @@ process.stdout.write(JSON.stringify({ responses, sheetsData, lockEvents, flushCo
                 rows.append({headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers))})
             return rows
 
-        with patch.object(bridge_mod, "SALES_APPS_SCRIPT_ENABLED", True), \
-             patch.object(bridge_mod, "SALES_APPS_SCRIPT_WEBAPP_URL", "https://script.google.com/macros/s/AKfycbTestIsolatedOnly/exec"), \
-             patch.object(bridge_mod, "SALES_APPS_SCRIPT_SHARED_SECRET", SHARED_SECRET), \
-             patch.object(bridge_mod, "SALES_APPS_SCRIPT_TIMEOUT_SECONDS", 10.0), \
-             patch("app.apps_script_bridge.urllib.request.build_opener", return_value=_FakeOpener()), \
-             patch.object(bridge_mod.db, "get_records", side_effect=_fake_get_records), \
-             patch.object(bridge_mod.db, "invalidate_tab_cache", return_value=None):
-            res = bridge.execute_governed_write(
-                action="UPDATE_CA_POLICY",
-                target_tab="Settings",
-                id_field="setting_key",
-                payload={"setting_key": "GST_FILING_MODE", "setting_value": "MONTHLY"},
-                nonce=e2e_nonce,
-                actor_user_id="USR-1",
-                actor_role="OWNER_ADMIN",
-                correlation_id="CORR-E2E-STAGE6-001",
+        with tempfile.TemporaryDirectory(prefix="ks_xlang_stage6_") as tmp_dir:
+            isolated_coord = TransactionCoordinator(
+                db_path=os.path.join(tmp_dir, "tx_coord.db"),
+                env="development",
+                testing=True,
+                auto_recover_stale_leases=False,
             )
+            with patch.object(bridge_mod, "tx_coordinator", isolated_coord), \
+                 patch.object(bridge_mod, "SALES_APPS_SCRIPT_ENABLED", True), \
+                 patch.object(bridge_mod, "SALES_APPS_SCRIPT_WEBAPP_URL", "https://script.google.com/macros/s/AKfycbTestIsolatedOnly/exec"), \
+                 patch.object(bridge_mod, "SALES_APPS_SCRIPT_SHARED_SECRET", SHARED_SECRET), \
+                 patch.object(bridge_mod, "SALES_APPS_SCRIPT_TIMEOUT_SECONDS", 10.0), \
+                 patch("app.apps_script_bridge.urllib.request.build_opener", return_value=_FakeOpener()), \
+                 patch.object(bridge_mod.db, "get_records", side_effect=_fake_get_records), \
+                 patch.object(bridge_mod.db, "invalidate_tab_cache", return_value=None):
+                res = bridge.execute_governed_write(
+                    action="UPDATE_CA_POLICY",
+                    target_tab="Settings",
+                    id_field="setting_key",
+                    payload={"setting_key": "GST_FILING_MODE", "setting_value": "MONTHLY"},
+                    nonce=e2e_nonce,
+                    actor_user_id="USR-1",
+                    actor_role="OWNER_ADMIN",
+                    correlation_id="CORR-E2E-STAGE6-001",
+                )
 
         self.assertEqual(res.status, "CONFIRMED", f"Unexpected E2E result: {res}")
         self.assertEqual(res.nonce, e2e_nonce)
