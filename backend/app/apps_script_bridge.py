@@ -18,12 +18,15 @@ Architectural rules enforced here:
 6. Never log raw secrets, bank details, or personal identity numbers.
 """
 
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
 import json
 import logging
 import re
+import secrets
+import socket
 import threading
 import time
 import urllib.error
@@ -4179,6 +4182,828 @@ class AppsScriptBridge:
                 "You may safely retry the submission using the SAME preserved nonce."
             ),
         }
+
+    # ------------------------------------------------------------------
+    # Zero-Write Mutual-HMAC Bridge Diagnostic (Isolated from Transactions)
+    # ------------------------------------------------------------------
+    DIAGNOSTIC_ACTION = "BRIDGE_DIAGNOSTIC_PING"
+    DIAGNOSTIC_RESPONSE_ACTION = "BRIDGE_DIAGNOSTIC_PONG"
+    DIAGNOSTIC_CONTRACT_VERSION = "2.0"
+    DIAGNOSTIC_SIGNATURE_ALG = "HMAC-SHA-256"
+    DIAGNOSTIC_TARGET_TAB = "__DIAGNOSTIC__"
+    DIAGNOSTIC_TRANSACTION_ID = "DIAG-NO-TX"
+    DIAGNOSTIC_MODE = "ZERO_WRITE_HMAC_PING"
+    DIAGNOSTIC_MAX_TIMEOUT_SECONDS = 15
+    DIAGNOSTIC_MAX_SKEW_SECONDS = 300
+
+    _DIAG_CORR_RE = re.compile(r"^DIAG-CORR-[0-9a-f]{16}$")
+    _DIAG_NONCE_RE = re.compile(r"^DIAG-[0-9a-f]{32}$")
+    _DIAG_CHALLENGE_RE = re.compile(r"^CHG-[0-9a-f]{32}$")
+    _DIAG_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+    _DIAG_ISO8601_RE = re.compile(
+        r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$"
+    )
+    _DIAG_FORBIDDEN_CHAR_RE = re.compile(r"[\s|\x00-\x1f\x7f]")
+    _DIAG_ALLOWED_ERRORS = frozenset({
+        "DIAGNOSTIC_OWNER_ROLE_REQUIRED",
+        "DIAGNOSTIC_INVALID_ENVELOPE",
+        "DIAGNOSTIC_INVALID_PAYLOAD",
+        "DIAGNOSTIC_PAYLOAD_HASH_MISMATCH",
+        "DIAGNOSTIC_REPLAY_DETECTED",
+        "DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE",
+        "DIAGNOSTIC_INTERNAL_ERROR",
+    })
+    _DIAG_ALLOWED_REPLAY = frozenset({
+        "RECORDED_660S",
+        "REPLAY_DETECTED",
+        "UNAVAILABLE",
+        "SKIPPED",
+    })
+    _DIAG_PREAUTH_HMAC_ERRORS = frozenset({
+        "INVALID_SIGNATURE",
+        "OUTER_ENVELOPE_TAMPER_DETECTED",
+        "ENVELOPE_TIMESTAMP_SKEW_EXCEEDED",
+        "INVALID_ENVELOPE_TIMESTAMP",
+        "MISSING_OR_MALFORMED_HMAC_ENVELOPE",
+        "UNSUPPORTED_CONTRACT_VERSION",
+        "UNSUPPORTED_SIGNATURE_ALG",
+    })
+
+    @classmethod
+    def _is_strict_diagnostic_webapp_url(cls, url: str) -> bool:
+        if not cls.is_valid_webapp_url(url):
+            return False
+        if SALES_ENV != "production":
+            return True
+        try:
+            parsed = urllib.parse.urlsplit(str(url or "").strip())
+            port = parsed.port
+        except ValueError:
+            return False
+        if parsed.scheme.lower() != "https":
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        if (parsed.hostname or "").lower() != "script.google.com":
+            return False
+        if port not in (None, 443):
+            return False
+        if parsed.fragment:
+            return False
+        return parsed.path.startswith("/macros/s/") and parsed.path.endswith("/exec")
+
+    @classmethod
+    def _validate_and_build_diagnostic_response_canonical(
+        cls,
+        raw_data: Dict[str, Any],
+    ) -> Tuple[Optional[str], Optional[str]]:
+        action = raw_data.get("action")
+        contract_version = raw_data.get("contract_version")
+        status_val = raw_data.get("status")
+        error_code = raw_data.get("error_code")
+        correlation_id = raw_data.get("correlation_id")
+        nonce = raw_data.get("nonce")
+        challenge = raw_data.get("challenge")
+        responder_ts = raw_data.get("responder_timestamp")
+        req_verified = raw_data.get("request_hmac_verified")
+        replay_status = raw_data.get("replay_cache_status")
+
+        if (
+            action != cls.DIAGNOSTIC_RESPONSE_ACTION
+            or contract_version != cls.DIAGNOSTIC_CONTRACT_VERSION
+            or status_val not in ("DIAGNOSTIC_OK", "DIAGNOSTIC_REJECTED")
+            or not isinstance(req_verified, bool)
+            or req_verified is not True
+            or not isinstance(replay_status, str)
+            or replay_status not in cls._DIAG_ALLOWED_REPLAY
+            or not isinstance(correlation_id, str)
+            or not cls._DIAG_CORR_RE.match(correlation_id)
+            or not isinstance(nonce, str)
+            or not cls._DIAG_NONCE_RE.match(nonce)
+            or not isinstance(responder_ts, str)
+            or not cls._DIAG_ISO8601_RE.match(responder_ts)
+        ):
+            return None, "MALFORMED_FIELDS"
+
+        if status_val == "DIAGNOSTIC_OK":
+            if (
+                error_code is not None
+                or replay_status != "RECORDED_660S"
+                or not isinstance(challenge, str)
+                or not cls._DIAG_CHALLENGE_RE.match(challenge)
+            ):
+                return None, "MALFORMED_OK_FIELDS"
+            error_token = "NONE"
+            challenge_token = challenge
+        else:
+            if not isinstance(error_code, str) or error_code not in cls._DIAG_ALLOWED_ERRORS:
+                return None, "UNAPPROVED_ERROR_CODE"
+            if error_code == "DIAGNOSTIC_REPLAY_DETECTED" and replay_status != "REPLAY_DETECTED":
+                return None, "INVALID_REPLAY_BINDING"
+            if error_code == "DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE" and replay_status != "UNAVAILABLE":
+                return None, "INVALID_REPLAY_BINDING"
+            if (
+                error_code not in ("DIAGNOSTIC_REPLAY_DETECTED", "DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE")
+                and replay_status != "SKIPPED"
+            ):
+                return None, "INVALID_REPLAY_BINDING"
+            error_token = error_code
+
+            if error_code in (
+                "DIAGNOSTIC_PAYLOAD_HASH_MISMATCH",
+                "DIAGNOSTIC_REPLAY_DETECTED",
+                "DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE",
+            ):
+                if not isinstance(challenge, str) or not cls._DIAG_CHALLENGE_RE.match(challenge):
+                    return None, "MALFORMED_CHALLENGE"
+                challenge_token = challenge
+            elif challenge == "":
+                challenge_token = ""
+            elif isinstance(challenge, str) and cls._DIAG_CHALLENGE_RE.match(challenge):
+                challenge_token = challenge
+            else:
+                return None, "MALFORMED_CHALLENGE"
+
+        segments = [
+            action,
+            contract_version,
+            status_val,
+            error_token,
+            correlation_id,
+            nonce,
+            challenge_token,
+            responder_ts,
+            "true",
+            replay_status,
+        ]
+        if len(segments) != 10:
+            return None, "SEGMENT_COUNT_MISMATCH"
+        for seg in segments:
+            if not isinstance(seg, str) or cls._DIAG_FORBIDDEN_CHAR_RE.search(seg):
+                return None, "FORBIDDEN_CANONICAL_CHARACTER"
+
+        return "|".join(segments), None
+
+    @staticmethod
+    def _parse_iso8601_utc(ts_str: str) -> Optional[datetime]:
+        try:
+            candidate = ts_str[:-1] + "+00:00" if ts_str.endswith("Z") else ts_str
+            dt = datetime.fromisoformat(candidate)
+            if dt.tzinfo is None:
+                return None
+            return dt.astimezone(timezone.utc)
+        except ValueError:
+            return None
+
+    def _build_diagnostic_response_payload(
+        self,
+        *,
+        status_val: str,
+        correlation_id: str,
+        transport_http_status: Optional[int],
+        apps_script_app_status: Optional[str],
+        bridge_configured: bool,
+        apps_script_reachable: bool,
+        request_hmac_verified: bool,
+        response_hmac_verified: bool,
+        response_authenticated: bool,
+        challenge_matched: bool,
+        replay_cache_status: str,
+        temporary_cache_mutation: bool,
+        round_trip_ms: int,
+        checked_at: str,
+        error_code: Optional[str],
+        message: str,
+    ) -> Dict[str, Any]:
+        return {
+            "status": status_val,
+            "diagnostic_action": self.DIAGNOSTIC_ACTION,
+            "correlation_id": correlation_id,
+            "contract_version": self.DIAGNOSTIC_CONTRACT_VERSION,
+            "apps_script_transport_http_status": transport_http_status,
+            "apps_script_app_status": apps_script_app_status,
+            "bridge_configured": bridge_configured,
+            "apps_script_reachable": apps_script_reachable,
+            "request_hmac_verified": request_hmac_verified,
+            "response_hmac_verified": response_hmac_verified,
+            "response_authenticated": response_authenticated,
+            "challenge_matched": challenge_matched,
+            "replay_cache_status": replay_cache_status,
+            "zero_business_data_writes": True,
+            "zero_durable_database_writes": True,
+            "temporary_cache_mutation": temporary_cache_mutation,
+            "round_trip_ms": round_trip_ms,
+            "checked_at": checked_at,
+            "error_code": error_code,
+            "message": message,
+        }
+
+    def _verify_and_map_diagnostic_response(
+        self,
+        raw_data: Dict[str, Any],
+        *,
+        expected_corr_id: str,
+        expected_nonce: str,
+        expected_challenge: str,
+        secret: str,
+        transport_http_status: int,
+        round_trip_ms: int,
+        checked_at: str,
+    ) -> Tuple[int, Dict[str, Any]]:
+        raw_status = str(raw_data.get("status") or "").strip().upper()
+
+        # Case 1: Unsigned pre-auth rejection from unmodified ksVerifySignedBridgeEnvelope_ / pre-Step-1A
+        if raw_status == "REJECTED":
+            upstream_err = str(raw_data.get("error_code") or "").strip().upper()
+            if upstream_err in ("BRIDGE_NOT_CONFIGURED", "BRIDGE_AUTH_VERIFIER_MISSING"):
+                return 503, self._build_diagnostic_response_payload(
+                    status_val="DIAGNOSTIC_FAILED",
+                    correlation_id=expected_corr_id,
+                    transport_http_status=transport_http_status,
+                    apps_script_app_status="REJECTED",
+                    bridge_configured=True,
+                    apps_script_reachable=True,
+                    request_hmac_verified=False,
+                    response_hmac_verified=False,
+                    response_authenticated=False,
+                    challenge_matched=False,
+                    replay_cache_status="SKIPPED",
+                    temporary_cache_mutation=False,
+                    round_trip_ms=round_trip_ms,
+                    checked_at=checked_at,
+                    error_code="BRIDGE_NOT_CONFIGURED",
+                    message="Apps Script reported bridge verifier or shared-secret configuration is incomplete (unsigned pre-auth response).",
+                )
+            if upstream_err in self._DIAG_PREAUTH_HMAC_ERRORS:
+                return 502, self._build_diagnostic_response_payload(
+                    status_val="DIAGNOSTIC_FAILED",
+                    correlation_id=expected_corr_id,
+                    transport_http_status=transport_http_status,
+                    apps_script_app_status="REJECTED",
+                    bridge_configured=True,
+                    apps_script_reachable=True,
+                    request_hmac_verified=False,
+                    response_hmac_verified=False,
+                    response_authenticated=False,
+                    challenge_matched=False,
+                    replay_cache_status="SKIPPED",
+                    temporary_cache_mutation=False,
+                    round_trip_ms=round_trip_ms,
+                    checked_at=checked_at,
+                    error_code="REQUEST_HMAC_REJECTED",
+                    message="Apps Script rejected request HMAC authentication (unsigned pre-auth rejection; verify shared secret parity).",
+                )
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="REJECTED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="SKIPPED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="BRIDGE_MALFORMED_RESPONSE",
+                message="Apps Script returned an unrecognized unsigned pre-auth rejection.",
+            )
+
+        if raw_status not in ("DIAGNOSTIC_OK", "DIAGNOSTIC_REJECTED"):
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="BRIDGE_MALFORMED_RESPONSE",
+                message="Apps Script returned an unexpected diagnostic response status.",
+            )
+
+        provided_sig = raw_data.get("response_signature")
+        if not isinstance(provided_sig, str) or not self._DIAG_HEX64_RE.match(provided_sig):
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="RESPONSE_SIGNATURE_MISSING",
+                message="Apps Script diagnostic response did not include a valid 64-hex HMAC signature.",
+            )
+
+        canonical_resp, canon_err = self._validate_and_build_diagnostic_response_canonical(raw_data)
+        if canon_err or not canonical_resp:
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="BRIDGE_MALFORMED_RESPONSE",
+                message="Apps Script diagnostic response failed strict canonical field validation.",
+            )
+
+        expected_sig = self.sign_envelope(canonical_resp, secret)
+        if not hmac.compare_digest(provided_sig, expected_sig):
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="RESPONSE_HMAC_MISMATCH",
+                message="Apps Script diagnostic response failed mutual HMAC-SHA-256 verification.",
+            )
+
+        # Verify exact echoed identifiers (correlation_id, nonce, challenge)
+        echo_corr = raw_data.get("correlation_id")
+        echo_nonce = raw_data.get("nonce")
+        echo_challenge = raw_data.get("challenge")
+        echo_error = raw_data.get("error_code")
+
+        if echo_corr != expected_corr_id or echo_nonce != expected_nonce:
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="RESPONSE_CHALLENGE_MISMATCH",
+                message="Apps Script diagnostic response identifiers did not match the outbound request.",
+            )
+
+        challenge_exact = echo_challenge == expected_challenge
+        if raw_status == "DIAGNOSTIC_OK" and not challenge_exact:
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="RESPONSE_CHALLENGE_MISMATCH",
+                message="Apps Script diagnostic response challenge did not match the outbound request.",
+            )
+        if raw_status == "DIAGNOSTIC_REJECTED" and not challenge_exact and echo_challenge != "":
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="RESPONSE_CHALLENGE_MISMATCH",
+                message="Apps Script diagnostic rejection echoed a mismatched challenge.",
+            )
+
+        responder_dt = self._parse_iso8601_utc(str(raw_data.get("responder_timestamp") or ""))
+        if responder_dt is None:
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="RESPONSE_TIMESTAMP_SKEW",
+                message="Apps Script diagnostic responder_timestamp could not be parsed.",
+            )
+
+        skew_sec = abs((datetime.now(timezone.utc) - responder_dt).total_seconds())
+        if skew_sec > self.DIAGNOSTIC_MAX_SKEW_SECONDS:
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="UNVERIFIED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="RESPONSE_TIMESTAMP_SKEW",
+                message="Apps Script diagnostic responder_timestamp exceeded the allowed +/-300s freshness window.",
+            )
+
+        replay_status = str(raw_data.get("replay_cache_status") or "SKIPPED")
+
+        if raw_status == "DIAGNOSTIC_OK":
+            return 200, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_OK",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="DIAGNOSTIC_OK",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=True,
+                response_hmac_verified=True,
+                response_authenticated=True,
+                challenge_matched=True,
+                replay_cache_status=replay_status,
+                temporary_cache_mutation=True,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code=None,
+                message="Mutual HMAC-SHA-256 bridge verification succeeded with zero business-data or durable database writes.",
+            )
+
+        # Signed negative outcomes from ksDispatchBridgeDiagnostic_()
+        if echo_error == "DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE":
+            return 503, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="DIAGNOSTIC_REJECTED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=True,
+                response_hmac_verified=True,
+                response_authenticated=True,
+                challenge_matched=challenge_exact,
+                replay_cache_status=replay_status,
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE",
+                message="Authenticated Apps Script failed closed because CacheService was unavailable.",
+            )
+        if echo_error == "DIAGNOSTIC_REPLAY_DETECTED":
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="DIAGNOSTIC_REJECTED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=True,
+                response_hmac_verified=True,
+                response_authenticated=True,
+                challenge_matched=challenge_exact,
+                replay_cache_status=replay_status,
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="DIAGNOSTIC_REPLAY_DETECTED",
+                message="Authenticated Apps Script rejected a duplicate diagnostic nonce.",
+            )
+        if echo_error == "DIAGNOSTIC_PAYLOAD_HASH_MISMATCH":
+            return 502, self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=expected_corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status="DIAGNOSTIC_REJECTED",
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=True,
+                response_hmac_verified=True,
+                response_authenticated=True,
+                challenge_matched=challenge_exact,
+                replay_cache_status=replay_status,
+                temporary_cache_mutation=False,
+                round_trip_ms=round_trip_ms,
+                checked_at=checked_at,
+                error_code="DIAGNOSTIC_PAYLOAD_HASH_MISMATCH",
+                message="Authenticated Apps Script rejected diagnostic payload_hash parity.",
+            )
+        return 502, self._build_diagnostic_response_payload(
+            status_val="DIAGNOSTIC_FAILED",
+            correlation_id=expected_corr_id,
+            transport_http_status=transport_http_status,
+            apps_script_app_status="DIAGNOSTIC_REJECTED",
+            bridge_configured=True,
+            apps_script_reachable=True,
+            request_hmac_verified=True,
+            response_hmac_verified=True,
+            response_authenticated=True,
+            challenge_matched=challenge_exact,
+            replay_cache_status=replay_status,
+            temporary_cache_mutation=False,
+            round_trip_ms=round_trip_ms,
+            checked_at=checked_at,
+            error_code="DIAGNOSTIC_UPSTREAM_REJECTED",
+            message="Authenticated Apps Script rejected the diagnostic request.",
+        )
+
+    def run_hmac_bridge_diagnostic(
+        self,
+        *,
+        actor_user_id: str,
+        actor_role: str,
+    ) -> Tuple[int, Dict[str, Any]]:
+        """
+        Execute one isolated zero-business-write mutual-HMAC diagnostic ping against Apps Script.
+        Never touches Google Sheets, SQLite, tx_coordinator, action_registry, or ScriptLock.
+        """
+        corr_id = f"DIAG-CORR-{secrets.token_hex(8)}"
+        nonce = f"DIAG-{secrets.token_hex(16)}"
+        challenge = f"CHG-{secrets.token_hex(16)}"
+        checked_at = now_iso()
+        started = time.monotonic()
+
+        clean_actor_id = str(actor_user_id or "").strip()
+        clean_actor_role = str(actor_role or "").strip().upper()
+
+        if (
+            not self.is_configured()
+            or not self._is_strict_diagnostic_webapp_url(SALES_APPS_SCRIPT_WEBAPP_URL)
+        ):
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            payload = self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=corr_id,
+                transport_http_status=None,
+                apps_script_app_status=None,
+                bridge_configured=False,
+                apps_script_reachable=False,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="SKIPPED",
+                temporary_cache_mutation=False,
+                round_trip_ms=elapsed_ms,
+                checked_at=checked_at,
+                error_code="BRIDGE_NOT_CONFIGURED",
+                message="Apps Script bridge is not configured for live HMAC diagnostics.",
+            )
+            logger.warning(
+                "bridge_diagnostic_ping outcome=FAIL corr=%s actor=%s error_code=BRIDGE_NOT_CONFIGURED http_status=503 round_trip_ms=%d",
+                corr_id,
+                clean_actor_id,
+                elapsed_ms,
+            )
+            return 503, payload
+
+        diag_payload = {
+            "challenge": challenge,
+            "diagnostic_mode": self.DIAGNOSTIC_MODE,
+        }
+        payload_hash = compute_deterministic_payload_hash(
+            action=self.DIAGNOSTIC_ACTION,
+            target_tab=self.DIAGNOSTIC_TARGET_TAB,
+            actor_user_id=clean_actor_id,
+            actor_role=clean_actor_role,
+            payload=diag_payload,
+        )
+
+        envelope = {
+            "action": self.DIAGNOSTIC_ACTION,
+            "target_tab": self.DIAGNOSTIC_TARGET_TAB,
+            "nonce": nonce,
+            "correlation_id": corr_id,
+            "transaction_id": self.DIAGNOSTIC_TRANSACTION_ID,
+            "attempt_number": 1,
+            "payload_hash": payload_hash,
+            "actor_user_id": clean_actor_id,
+            "actor_role": clean_actor_role,
+            "timestamp": now_iso(),
+            "payload": diag_payload,
+        }
+        canonical_body = json.dumps(
+            envelope,
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=True,
+            default=str,
+        )
+        signature = self.sign_envelope(canonical_body, SALES_APPS_SCRIPT_SHARED_SECRET)
+
+        wire_envelope = dict(envelope)
+        wire_envelope["contract_version"] = self.DIAGNOSTIC_CONTRACT_VERSION
+        wire_envelope["signature_alg"] = self.DIAGNOSTIC_SIGNATURE_ALG
+        wire_envelope["signature"] = signature
+        wire_envelope["canonical_envelope"] = canonical_body
+        wire_body = json.dumps(
+            wire_envelope,
+            separators=(",", ":"),
+            sort_keys=True,
+            ensure_ascii=True,
+            default=str,
+        )
+
+        req = urllib.request.Request(
+            SALES_APPS_SCRIPT_WEBAPP_URL,
+            data=wire_body.encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "KawadSwadERP-BridgeDiagnostic/2.0",
+            },
+        )
+        timeout_sec = min(int(SALES_APPS_SCRIPT_TIMEOUT_SECONDS or self.DIAGNOSTIC_MAX_TIMEOUT_SECONDS), self.DIAGNOSTIC_MAX_TIMEOUT_SECONDS)
+        opener = urllib.request.build_opener(_AppsScriptEchoRedirectHandler())
+
+        transport_http_status: Optional[int] = None
+        try:
+            with opener.open(req, timeout=timeout_sec) as resp:
+                transport_http_status = int(getattr(resp, "status", None) or resp.getcode() or 200)
+                raw_text = resp.read().decode("utf-8", errors="replace").strip()
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            if not raw_text:
+                raise ValueError("Empty diagnostic response body.")
+            parsed = json.loads(raw_text)
+            if not isinstance(parsed, dict):
+                raise TypeError("Diagnostic response must be a JSON object.")
+            http_status, result_payload = self._verify_and_map_diagnostic_response(
+                parsed,
+                expected_corr_id=corr_id,
+                expected_nonce=nonce,
+                expected_challenge=challenge,
+                secret=SALES_APPS_SCRIPT_SHARED_SECRET,
+                transport_http_status=transport_http_status,
+                round_trip_ms=elapsed_ms,
+                checked_at=checked_at,
+            )
+        except (TimeoutError, socket.timeout):
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            http_status = 504
+            result_payload = self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=corr_id,
+                transport_http_status=None,
+                apps_script_app_status=None,
+                bridge_configured=True,
+                apps_script_reachable=False,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNKNOWN",
+                temporary_cache_mutation=False,
+                round_trip_ms=elapsed_ms,
+                checked_at=checked_at,
+                error_code="BRIDGE_TIMEOUT",
+                message="Apps Script diagnostic ping timed out; request was not retried.",
+            )
+        except urllib.error.HTTPError as http_err:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            http_status = 502
+            result_payload = self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=corr_id,
+                transport_http_status=int(getattr(http_err, "code", 0) or 0) or None,
+                apps_script_app_status=None,
+                bridge_configured=True,
+                apps_script_reachable=False,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="SKIPPED",
+                temporary_cache_mutation=False,
+                round_trip_ms=elapsed_ms,
+                checked_at=checked_at,
+                error_code="BRIDGE_MALFORMED_RESPONSE",
+                message="Apps Script bridge returned a disallowed redirect or unexpected HTTP transport error.",
+            )
+        except urllib.error.URLError as url_err:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            if isinstance(getattr(url_err, "reason", None), (TimeoutError, socket.timeout)):
+                http_status = 504
+                err_code = "BRIDGE_TIMEOUT"
+                msg = "Apps Script diagnostic ping timed out; request was not retried."
+                replay_st = "UNKNOWN"
+            else:
+                http_status = 503
+                err_code = "BRIDGE_UNREACHABLE"
+                msg = "Could not reach the configured Apps Script bridge endpoint."
+                replay_st = "SKIPPED"
+            result_payload = self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=corr_id,
+                transport_http_status=None,
+                apps_script_app_status=None,
+                bridge_configured=True,
+                apps_script_reachable=False,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status=replay_st,
+                temporary_cache_mutation=False,
+                round_trip_ms=elapsed_ms,
+                checked_at=checked_at,
+                error_code=err_code,
+                message=msg,
+            )
+        except (ValueError, TypeError):
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            http_status = 502
+            result_payload = self._build_diagnostic_response_payload(
+                status_val="DIAGNOSTIC_FAILED",
+                correlation_id=corr_id,
+                transport_http_status=transport_http_status,
+                apps_script_app_status=None,
+                bridge_configured=True,
+                apps_script_reachable=True,
+                request_hmac_verified=False,
+                response_hmac_verified=False,
+                response_authenticated=False,
+                challenge_matched=False,
+                replay_cache_status="UNVERIFIED",
+                temporary_cache_mutation=False,
+                round_trip_ms=elapsed_ms,
+                checked_at=checked_at,
+                error_code="BRIDGE_MALFORMED_RESPONSE",
+                message="Apps Script bridge returned a non-JSON or malformed response body.",
+            )
+
+        log_fn = logger.info if http_status == 200 else logger.warning
+        log_fn(
+            "bridge_diagnostic_ping outcome=%s corr=%s actor=%s error_code=%s client_http=%s transport_http=%s "
+            "req_hmac=%s resp_hmac=%s authenticated=%s challenge_matched=%s round_trip_ms=%d",
+            result_payload["status"],
+            corr_id,
+            clean_actor_id,
+            result_payload["error_code"],
+            http_status,
+            result_payload["apps_script_transport_http_status"],
+            result_payload["request_hmac_verified"],
+            result_payload["response_hmac_verified"],
+            result_payload["response_authenticated"],
+            result_payload["challenge_matched"],
+            result_payload["round_trip_ms"],
+        )
+        return http_status, result_payload
 
 
 class _ReadBackFailure(RuntimeError):

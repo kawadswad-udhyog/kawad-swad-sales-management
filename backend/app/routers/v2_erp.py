@@ -13,16 +13,27 @@ Enforces:
 """
 
 import json
+import threading
+import time
 from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+try:
+    from fastapi.responses import JSONResponse
+except ImportError:
+    class JSONResponse:  # type: ignore
+        def __init__(self, content: Any, status_code: int = 200, headers: Optional[Dict[str, str]] = None):
+            self.content = content
+            self.status_code = status_code
+            self.headers = dict(headers or {})
 from pydantic import BaseModel, Field
 
 from app.accounting.journal_engine import validate_journal_lines
 from app.apps_script_bridge import AppsScriptBridge, BridgeResult, apps_script_bridge
 from app.auth import get_current_user, require_sheets_connection
+from app.config import SALES_CORS_ORIGINS, SALES_ENV, resolve_cors_origins
 from app.permissions import (
     TWELVE_ROLES,
     V2_ROLE_PERMISSIONS,
@@ -1571,4 +1582,134 @@ async def list_v2_exceptions(
             "page_size": page_size,
             "total_pages": 0,
         }
+
+
+# ---------------------------------------------------------------------------
+# Zero-Write Mutual-HMAC Bridge Diagnostic (Owner-Only, Isolated from ERP TX)
+# ---------------------------------------------------------------------------
+_DIAGNOSTIC_INTENT_HEADER = "X-KS-Diagnostic-Intent"
+_DIAGNOSTIC_INTENT_VALUE = "bridge-hmac-ping"
+_DIAGNOSTIC_RATE_WINDOW_SECONDS = 60
+_DIAGNOSTIC_RATE_LIMIT = 6
+_DIAGNOSTIC_ATTEMPTS: Dict[str, List[float]] = {}
+_DIAGNOSTIC_RATE_LOCK = threading.Lock()
+_DIAGNOSTIC_IN_FLIGHT_LOCK = threading.Lock()
+_DIAGNOSTIC_NO_STORE_HEADERS = {
+    "Cache-Control": "no-store, max-age=0",
+    "Pragma": "no-cache",
+}
+
+
+def _diagnostic_error_response(status_code: int, error_code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status": "DIAGNOSTIC_FAILED",
+            "diagnostic_action": AppsScriptBridge.DIAGNOSTIC_ACTION,
+            "error_code": error_code,
+            "message": message,
+            "zero_business_data_writes": True,
+            "zero_durable_database_writes": True,
+            "temporary_cache_mutation": False,
+        },
+        headers=_DIAGNOSTIC_NO_STORE_HEADERS,
+    )
+
+
+@router.post("/control/bridge-diagnostic")
+async def run_v2_bridge_diagnostic(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Owner-only zero-business-write mutual-HMAC bridge diagnostic.
+    Strictly isolated from governed business transactions, action_registry, and transaction_coordinator.
+    """
+    if not is_owner(current_user):
+        return _diagnostic_error_response(
+            403,
+            "OWNER_ADMIN_REQUIRED",
+            "Only OWNER_ADMIN may run the Apps Script bridge HMAC diagnostic.",
+        )
+
+    origin = str(request.headers.get("origin") or "").strip()
+    if origin and SALES_ENV == "production":
+        allowed_origins = {o.strip().rstrip("/") for o in resolve_cors_origins(SALES_CORS_ORIGINS)}
+        if origin.rstrip("/") not in allowed_origins:
+            return _diagnostic_error_response(
+                403,
+                "ORIGIN_NOT_ALLOWED",
+                "Request Origin is not permitted by the configured CORS allowlist.",
+            )
+
+    content_type = str(request.headers.get("content-type") or "").strip().lower()
+    if not content_type.startswith("application/json"):
+        return _diagnostic_error_response(
+            400,
+            "DIAGNOSTIC_CONFIRMATION_REQUIRED",
+            "Content-Type must be application/json with explicit confirmation body.",
+        )
+
+    intent = str(request.headers.get(_DIAGNOSTIC_INTENT_HEADER) or "").strip()
+    if intent != _DIAGNOSTIC_INTENT_VALUE:
+        return _diagnostic_error_response(
+            400,
+            "DIAGNOSTIC_INTENT_HEADER_REQUIRED",
+            "Header X-KS-Diagnostic-Intent: bridge-hmac-ping is required.",
+        )
+
+    try:
+        body = await request.json()
+    except Exception:
+        return _diagnostic_error_response(
+            400,
+            "DIAGNOSTIC_CONFIRMATION_REQUIRED",
+            "Malformed JSON request body.",
+        )
+
+    if not isinstance(body, dict) or set(body.keys()) != {"confirm"} or body.get("confirm") is not True:
+        return _diagnostic_error_response(
+            400,
+            "DIAGNOSTIC_CONFIRMATION_REQUIRED",
+            "Request JSON body must contain exactly {\"confirm\": true}.",
+        )
+
+    actor_user_id = str(current_user.get("user_id") or current_user.get("username") or "").strip()
+
+    if not _DIAGNOSTIC_IN_FLIGHT_LOCK.acquire(blocking=False):
+        return _diagnostic_error_response(
+            429,
+            "DIAGNOSTIC_IN_FLIGHT",
+            "Another bridge diagnostic request is already in progress. Wait for it to finish before trying again.",
+        )
+
+    try:
+        now_ts = time.monotonic()
+        with _DIAGNOSTIC_RATE_LOCK:
+            recent = [
+                ts for ts in _DIAGNOSTIC_ATTEMPTS.get(actor_user_id, [])
+                if now_ts - ts < _DIAGNOSTIC_RATE_WINDOW_SECONDS
+            ]
+            if len(recent) >= _DIAGNOSTIC_RATE_LIMIT:
+                _DIAGNOSTIC_ATTEMPTS[actor_user_id] = recent
+                return _diagnostic_error_response(
+                    429,
+                    "DIAGNOSTIC_RATE_LIMITED",
+                    "Bridge diagnostic rate limit exceeded (max 6 requests per 60 seconds).",
+                )
+            recent.append(now_ts)
+            _DIAGNOSTIC_ATTEMPTS[actor_user_id] = recent
+
+        http_status, payload = apps_script_bridge.run_hmac_bridge_diagnostic(
+            actor_user_id=actor_user_id,
+            actor_role="OWNER_ADMIN",
+        )
+        return JSONResponse(
+            status_code=http_status,
+            content=payload,
+            headers=_DIAGNOSTIC_NO_STORE_HEADERS,
+        )
+    finally:
+        _DIAGNOSTIC_IN_FLIGHT_LOCK.release()
+
 

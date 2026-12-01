@@ -881,6 +881,11 @@ function doPost(e) {
       });
     }
 
+    // 1A. Isolated zero-business-write mutual-HMAC diagnostic ping (pre-lock, pre-tab-allowlist)
+    if (action === 'BRIDGE_DIAGNOSTIC_PING') {
+      return ksBridgeJson_(ksDispatchBridgeDiagnostic_(req));
+    }
+
     // 1B. Isolated pre-lock route for governed one-time BOOTSTRAP_FIRST_OWNER
     if (action === 'BOOTSTRAP_FIRST_OWNER') {
       return ksBridgeJson_(ksDispatchBootstrapFirstOwner_(req));
@@ -1369,6 +1374,350 @@ function ksSafeEqual_(a, b) {
     diff |= ca ^ cb;
   }
   return diff === 0 && sa.length > 0;
+}
+
+function ksDiagnosticSha256Hex_(messageUtf8) {
+  const digestBytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(messageUtf8 || ''),
+    Utilities.Charset.UTF_8
+  );
+  const hex = [];
+  for (let i = 0; i < digestBytes.length; i++) {
+    let b = digestBytes[i];
+    if (b < 0) {
+      b += 256;
+    }
+    const part = b.toString(16);
+    hex.push(part.length === 1 ? '0' + part : part);
+  }
+  return hex.join('');
+}
+
+function ksSignBridgeDiagnosticResponse_(respObj, sharedSecret) {
+  const RESPONSE_ACTION = 'BRIDGE_DIAGNOSTIC_PONG';
+  const CONTRACT_VERSION = '2.0';
+  const ALLOWED_STATUSES = {
+    DIAGNOSTIC_OK: true,
+    DIAGNOSTIC_REJECTED: true
+  };
+  const ALLOWED_ERRORS = {
+    DIAGNOSTIC_OWNER_ROLE_REQUIRED: true,
+    DIAGNOSTIC_INVALID_ENVELOPE: true,
+    DIAGNOSTIC_INVALID_PAYLOAD: true,
+    DIAGNOSTIC_PAYLOAD_HASH_MISMATCH: true,
+    DIAGNOSTIC_REPLAY_DETECTED: true,
+    DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE: true,
+    DIAGNOSTIC_INTERNAL_ERROR: true
+  };
+  const ALLOWED_REPLAY = {
+    RECORDED_660S: true,
+    REPLAY_DETECTED: true,
+    UNAVAILABLE: true,
+    SKIPPED: true
+  };
+  const RE_CORR = /^DIAG-CORR-[0-9a-f]{16}$/;
+  const RE_NONCE = /^DIAG-[0-9a-f]{32}$/;
+  const RE_CHALLENGE = /^CHG-[0-9a-f]{32}$/;
+  const RE_ISO8601_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+  const RE_FORBIDDEN = /[\s|\x00-\x1f\x7f]/;
+
+  const unsignedSigningFailure = function () {
+    return {
+      status: 'DIAGNOSTIC_REJECTED',
+      action: RESPONSE_ACTION,
+      contract_version: CONTRACT_VERSION,
+      http_status: 500,
+      error_code: 'DIAGNOSTIC_SIGNING_FAILED',
+      correlation_id: String((respObj && respObj.correlation_id) || ''),
+      nonce: String((respObj && respObj.nonce) || ''),
+      challenge: '',
+      responder_timestamp: new Date().toISOString(),
+      request_hmac_verified: true,
+      replay_cache_status: 'SKIPPED',
+      zero_business_data_writes: true,
+      zero_durable_database_writes: true,
+      temporary_cache_mutation: false
+    };
+  };
+
+  if (typeof ksComputeHmacSha256Hex_ !== 'function') {
+    return unsignedSigningFailure();
+  }
+  if (!sharedSecret || typeof sharedSecret !== 'string' || sharedSecret.length < 32) {
+    return unsignedSigningFailure();
+  }
+  if (!respObj || typeof respObj !== 'object') {
+    return unsignedSigningFailure();
+  }
+
+  const action = respObj.action;
+  const contractVersion = respObj.contract_version;
+  const statusVal = respObj.status;
+  const errorCode = respObj.error_code;
+  const correlationId = respObj.correlation_id;
+  const nonce = respObj.nonce;
+  const challenge = respObj.challenge;
+  const responderTs = respObj.responder_timestamp;
+  const reqVerified = respObj.request_hmac_verified;
+  const replayStatus = respObj.replay_cache_status;
+
+  if (
+    action !== RESPONSE_ACTION ||
+    contractVersion !== CONTRACT_VERSION ||
+    !ALLOWED_STATUSES[statusVal] ||
+    typeof reqVerified !== 'boolean' ||
+    reqVerified !== true ||
+    !ALLOWED_REPLAY[replayStatus] ||
+    typeof correlationId !== 'string' ||
+    !RE_CORR.test(correlationId) ||
+    typeof nonce !== 'string' ||
+    !RE_NONCE.test(nonce) ||
+    typeof responderTs !== 'string' ||
+    !RE_ISO8601_UTC.test(responderTs)
+  ) {
+    return unsignedSigningFailure();
+  }
+
+  let errorToken = 'NONE';
+  let challengeToken = '';
+
+  if (statusVal === 'DIAGNOSTIC_OK') {
+    if (errorCode !== null || replayStatus !== 'RECORDED_660S') {
+      return unsignedSigningFailure();
+    }
+    if (typeof challenge !== 'string' || !RE_CHALLENGE.test(challenge)) {
+      return unsignedSigningFailure();
+    }
+    errorToken = 'NONE';
+    challengeToken = challenge;
+  } else {
+    if (typeof errorCode !== 'string' || !ALLOWED_ERRORS[errorCode]) {
+      return unsignedSigningFailure();
+    }
+    if (errorCode === 'DIAGNOSTIC_REPLAY_DETECTED' && replayStatus !== 'REPLAY_DETECTED') {
+      return unsignedSigningFailure();
+    }
+    if (errorCode === 'DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE' && replayStatus !== 'UNAVAILABLE') {
+      return unsignedSigningFailure();
+    }
+    if (
+      errorCode !== 'DIAGNOSTIC_REPLAY_DETECTED' &&
+      errorCode !== 'DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE' &&
+      replayStatus !== 'SKIPPED'
+    ) {
+      return unsignedSigningFailure();
+    }
+    errorToken = errorCode;
+
+    if (
+      errorCode === 'DIAGNOSTIC_PAYLOAD_HASH_MISMATCH' ||
+      errorCode === 'DIAGNOSTIC_REPLAY_DETECTED' ||
+      errorCode === 'DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE'
+    ) {
+      if (typeof challenge !== 'string' || !RE_CHALLENGE.test(challenge)) {
+        return unsignedSigningFailure();
+      }
+      challengeToken = challenge;
+    } else if (challenge === '') {
+      challengeToken = '';
+    } else if (typeof challenge === 'string' && RE_CHALLENGE.test(challenge)) {
+      challengeToken = challenge;
+    } else {
+      return unsignedSigningFailure();
+    }
+  }
+
+  const segments = [
+    action,
+    contractVersion,
+    statusVal,
+    errorToken,
+    correlationId,
+    nonce,
+    challengeToken,
+    responderTs,
+    'true',
+    replayStatus
+  ];
+
+  if (segments.length !== 10) {
+    return unsignedSigningFailure();
+  }
+  for (let i = 0; i < segments.length; i++) {
+    if (typeof segments[i] !== 'string' || RE_FORBIDDEN.test(segments[i])) {
+      return unsignedSigningFailure();
+    }
+  }
+
+  try {
+    respObj.response_signature = ksComputeHmacSha256Hex_(segments.join('|'), sharedSecret);
+    return respObj;
+  } catch (_signErr) {
+    return unsignedSigningFailure();
+  }
+}
+
+function ksDispatchBridgeDiagnostic_(req) {
+  const RE_CORR = /^DIAG-CORR-[0-9a-f]{16}$/;
+  const RE_NONCE = /^DIAG-[0-9a-f]{32}$/;
+  const RE_CHALLENGE = /^CHG-[0-9a-f]{32}$/;
+  const RE_HEX64 = /^[0-9a-f]{64}$/;
+  const RE_ASCII_ACTOR = /^[\x21-\x7E]{1,128}$/;
+
+  let sharedSecret = '';
+  let correlationId = '';
+  let nonce = '';
+  let safeChallenge = '';
+
+  const buildResponse = function (statusVal, httpStatus, errorCode, replayStatus, challengeVal, tempCacheMutated) {
+    return {
+      status: statusVal,
+      action: 'BRIDGE_DIAGNOSTIC_PONG',
+      contract_version: '2.0',
+      http_status: httpStatus,
+      error_code: errorCode,
+      correlation_id: correlationId,
+      nonce: nonce,
+      challenge: challengeVal,
+      responder_timestamp: new Date().toISOString(),
+      request_hmac_verified: true,
+      replay_cache_status: replayStatus,
+      zero_business_data_writes: true,
+      zero_durable_database_writes: true,
+      temporary_cache_mutation: Boolean(tempCacheMutated)
+    };
+  };
+
+  const rejectSigned = function (errorCode, httpStatus, replayStatus, challengeVal) {
+    return ksSignBridgeDiagnosticResponse_(
+      buildResponse('DIAGNOSTIC_REJECTED', httpStatus, errorCode, replayStatus, challengeVal, false),
+      sharedSecret
+    );
+  };
+
+  try {
+    const secretProp =
+      (typeof KS_BRIDGE_SHARED_SECRET_PROP === 'string' && KS_BRIDGE_SHARED_SECRET_PROP) ||
+      'SALES_APPS_SCRIPT_SHARED_SECRET';
+    sharedSecret = String(PropertiesService.getScriptProperties().getProperty(secretProp) || '').trim();
+
+    correlationId = String((req && req.correlation_id) || '').trim();
+    nonce = String((req && req.nonce) || '').trim();
+
+    const payloadObj = req && req.payload;
+    if (
+      payloadObj &&
+      typeof payloadObj === 'object' &&
+      !Array.isArray(payloadObj) &&
+      typeof payloadObj.challenge === 'string' &&
+      RE_CHALLENGE.test(payloadObj.challenge)
+    ) {
+      safeChallenge = payloadObj.challenge;
+    }
+
+    if (sharedSecret.length < 32) {
+      return buildResponse('DIAGNOSTIC_REJECTED', 503, 'BRIDGE_NOT_CONFIGURED', 'SKIPPED', '', false);
+    }
+
+    if (!RE_CORR.test(correlationId) || !RE_NONCE.test(nonce)) {
+      return buildResponse('DIAGNOSTIC_REJECTED', 400, 'DIAGNOSTIC_INVALID_ENVELOPE', 'SKIPPED', '', false);
+    }
+
+    const actorRole = String((req && req.actor_role) || '').trim().toUpperCase();
+    if (actorRole !== 'OWNER_ADMIN') {
+      return rejectSigned('DIAGNOSTIC_OWNER_ROLE_REQUIRED', 403, 'SKIPPED', safeChallenge);
+    }
+
+    const transactionId = String((req && req.transaction_id) || '').trim();
+    const targetTab = String((req && req.target_tab) || '').trim();
+    const attemptNumber = req ? req.attempt_number : null;
+    const payloadHash = String((req && req.payload_hash) || '').trim().toLowerCase();
+    const actorUserId = String((req && req.actor_user_id) || '').trim();
+
+    if (
+      transactionId !== 'DIAG-NO-TX' ||
+      targetTab !== '__DIAGNOSTIC__' ||
+      typeof attemptNumber !== 'number' ||
+      attemptNumber !== 1 ||
+      !RE_HEX64.test(payloadHash) ||
+      !RE_ASCII_ACTOR.test(actorUserId)
+    ) {
+      return rejectSigned('DIAGNOSTIC_INVALID_ENVELOPE', 400, 'SKIPPED', safeChallenge);
+    }
+
+    if (!payloadObj || typeof payloadObj !== 'object' || Array.isArray(payloadObj)) {
+      return rejectSigned('DIAGNOSTIC_INVALID_PAYLOAD', 400, 'SKIPPED', '');
+    }
+
+    const payloadKeys = Object.keys(payloadObj).sort();
+    if (
+      payloadKeys.length !== 2 ||
+      payloadKeys[0] !== 'challenge' ||
+      payloadKeys[1] !== 'diagnostic_mode' ||
+      typeof payloadObj.challenge !== 'string' ||
+      !RE_CHALLENGE.test(payloadObj.challenge) ||
+      payloadObj.diagnostic_mode !== 'ZERO_WRITE_HMAC_PING'
+    ) {
+      return rejectSigned('DIAGNOSTIC_INVALID_PAYLOAD', 400, 'SKIPPED', '');
+    }
+
+    const challenge = payloadObj.challenge;
+
+    const canonicalPayloadJson = JSON.stringify({
+      action: 'BRIDGE_DIAGNOSTIC_PING',
+      actor_role: 'OWNER_ADMIN',
+      actor_user_id: actorUserId,
+      payload: {
+        challenge: challenge,
+        diagnostic_mode: 'ZERO_WRITE_HMAC_PING'
+      },
+      target_tab: '__DIAGNOSTIC__'
+    });
+    const expectedPayloadHash = ksDiagnosticSha256Hex_(canonicalPayloadJson);
+    if (typeof ksBridgeSafeEqual_ !== 'function' || !ksBridgeSafeEqual_(payloadHash, expectedPayloadHash)) {
+      return rejectSigned('DIAGNOSTIC_PAYLOAD_HASH_MISMATCH', 400, 'SKIPPED', challenge);
+    }
+
+    let cache = null;
+    try {
+      if (typeof CacheService !== 'undefined' && CacheService && typeof CacheService.getScriptCache === 'function') {
+        cache = CacheService.getScriptCache();
+      }
+    } catch (_cacheInitErr) {
+      cache = null;
+    }
+    if (!cache || typeof cache.get !== 'function' || typeof cache.put !== 'function') {
+      return rejectSigned('DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE', 503, 'UNAVAILABLE', challenge);
+    }
+
+    const cacheKey = 'KS_DIAG_NONCE_' + nonce;
+    let existing = null;
+    try {
+      existing = cache.get(cacheKey);
+    } catch (_cacheGetErr) {
+      return rejectSigned('DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE', 503, 'UNAVAILABLE', challenge);
+    }
+    if (existing !== null && existing !== undefined) {
+      return rejectSigned('DIAGNOSTIC_REPLAY_DETECTED', 409, 'REPLAY_DETECTED', challenge);
+    }
+
+    try {
+      cache.put(cacheKey, '1', 660);
+    } catch (_cachePutErr) {
+      return rejectSigned('DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE', 503, 'UNAVAILABLE', challenge);
+    }
+
+    return ksSignBridgeDiagnosticResponse_(
+      buildResponse('DIAGNOSTIC_OK', 200, null, 'RECORDED_660S', challenge, true),
+      sharedSecret
+    );
+  } catch (_diagErr) {
+    if (sharedSecret.length >= 32 && RE_CORR.test(correlationId) && RE_NONCE.test(nonce)) {
+      return rejectSigned('DIAGNOSTIC_INTERNAL_ERROR', 500, 'SKIPPED', safeChallenge);
+    }
+    return buildResponse('DIAGNOSTIC_REJECTED', 500, 'DIAGNOSTIC_INTERNAL_ERROR', 'SKIPPED', '', false);
+  }
 }
 
 function ksBridgeJson_(obj) {

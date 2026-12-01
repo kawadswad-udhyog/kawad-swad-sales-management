@@ -1,0 +1,1735 @@
+# KAWAD SWAD ERP
+# MISSION 20: COMPLETE ZERO-WRITE HMAC BRIDGE DIAGNOSTIC
+
+## EXECUTION DIRECTIVE
+
+Project: Kawad Swad ERP
+
+GitHub Repository:
+kawadswad-udhyog/kawad-swad-sales-management
+
+Target Branch:
+main
+
+Execution Environment:
+Google AI Studio, Gemini 4 Neon, with direct GitHub repository access.
+
+Mission Type:
+Complete implementation, testing, direct-to-main commits, Apps Script deployment, Render deployment, and live production verification.
+
+Mission Status:
+EXPLICITLY AUTHORIZED BY THE OWNER.
+
+IMPORTANT:
+This is an execution mission, not a planning mission.
+
+Do not stop after preparing a plan.
+Do not ask the Owner to authorize already-authorized actions.
+Do not ask for another repository ZIP when direct GitHub access is available.
+
+You must inspect, modify, test, commit, deploy, and verify the actual project.
+
+However, never bypass a failed security, integrity, or deployment-readiness gate.
+
+---
+
+# PART 1. EXPLICIT OWNER AUTHORIZATION
+
+The Owner has explicitly authorized:
+
+1. Complete implementation of the approved Mission 20 design.
+2. Direct commits to GitHub main.
+3. Apps Script deployment.
+4. Render backend deployment.
+5. Exactly one live HMAC diagnostic execution.
+6. Post-deployment verification.
+7. Rollback if required to protect existing ERP operations.
+
+### Branch instruction
+
+Work directly on:
+
+main
+
+Do not create a feature branch.
+
+Do not create a pull request.
+
+Do not force-push.
+
+Do not rewrite Git history.
+
+If main changes while you are working, synchronize and reconcile before committing.
+
+### Deployment instruction
+
+Apps Script deployment is authorized.
+
+Render deployment is authorized.
+
+Live diagnostic execution is authorized.
+
+Do not treat the earlier Missions 18 or 19 approval gates as outstanding Owner authorization requirements. The Owner has superseded them with explicit authorization.
+
+Technical verification gates remain mandatory.
+
+---
+
+# PART 2. SOURCE MATERIAL AND TECHNICAL AUTHORITY
+
+Use the following project sources:
+
+1. Latest GitHub main branch.
+2. Mission 18 Consolidated Blueprint, incorporating Mission 19 technical resolutions.
+3. Previous Mission 14, 15, 16, 17 and 19 specifications available in the project workspace.
+4. Existing project governance documentation.
+
+Mission 18 Consolidated Blueprint is the approved technical implementation specification.
+
+Preserve its exact:
+
+- File scope.
+- Insertion points.
+- HMAC contract.
+- Payload hash format.
+- Response signing format.
+- Error mapping.
+- Test matrix.
+- Protected-file hashes.
+- Zero-write boundary.
+- Deployment and rollback principles.
+
+The latest Owner instructions override older operational instructions regarding:
+
+- Branch creation.
+- Direct-to-main commits.
+- Deployment authorization.
+- Live diagnostic authorization.
+
+Do not silently redesign the approved architecture.
+
+If you discover a genuine conflict between source files and the blueprint, stop that specific change and report the evidence.
+
+---
+
+# PART 3. PROJECT ARCHITECTURE
+
+The existing ERP architecture must remain unchanged.
+
+Authoritative business database:
+Google Sheets.
+
+Governed Google Sheets write layer:
+Google Apps Script.
+
+Backend:
+FastAPI.
+
+Frontend:
+Existing React application.
+
+Hosting:
+Render.
+
+Git repository:
+GitHub.
+
+MongoDB must not become a competing authoritative business database.
+
+FastAPI must not bypass the governed Apps Script bridge for Google Sheets business writes.
+
+The diagnostic must remain completely separate from the normal ERP transaction engine.
+
+Do not introduce Redis, a new database, a new transaction coordinator, or an alternative business-write mechanism.
+
+---
+
+# PART 4. INITIAL GITHUB INSPECTION
+
+Use your direct GitHub integration.
+
+Repository:
+
+kawadswad-udhyog/kawad-swad-sales-management
+
+Branch:
+
+main
+
+First inspect:
+
+1. Current main commit SHA.
+2. Latest repository tree.
+3. Current GitHub main status.
+4. Existing implementation files.
+5. Existing Apps Script source inventory.
+6. Existing merged source mirrors.
+7. Existing protected files.
+8. Existing tests.
+9. Existing Render configuration.
+10. Existing Apps Script deployment-related configuration.
+
+Record the starting commit SHA.
+
+Verify that the repository is the correct Kawad Swad ERP repository.
+
+Do not assume the latest source matches an earlier Mission report.
+
+The current GitHub main is authoritative.
+
+Compare the repository against the approved Mission 18 and Mission 19 baseline.
+
+If the source differs, investigate every relevant difference before editing.
+
+Do not overwrite newer source changes with stale ZIP contents or earlier code.
+
+If direct GitHub editing is available but local execution is not, use an available Codespaces or equivalent repository execution environment for tests.
+
+Do not claim tests passed merely because code was committed.
+
+---
+
+# PART 5. EXACT IMPLEMENTATION SCOPE
+
+Exactly nine files are approved for modification or creation.
+
+No additional production source files may be modified without identifying the reason and obtaining separate Owner approval.
+
+## A. Apps Script: Four files
+
+1. apps_script/WebAppBridge.js
+
+Implement:
+
+- Step 1A isolated diagnostic routing.
+- ksSignBridgeDiagnosticResponse_().
+- ksDispatchBridgeDiagnostic_().
+- Strict diagnostic envelope validation.
+- Five-field payload hash recomputation.
+- CacheService nonce replay suppression.
+- Signed success and signed post-verification rejection responses.
+
+2. apps_script_patch/first_owner_bootstrap/merged_bound_files/WebAppBridge.js
+
+Must become an exact byte-identical mirror of the updated authoritative WebAppBridge.js.
+
+3. apps_script/SOURCE_INVENTORY_AND_SHA256.txt
+
+Update only the WebAppBridge.js entry with the new byte count and SHA-256.
+
+4. apps_script_patch/first_owner_bootstrap/merged_bound_files/MERGED_SHA256_MANIFEST.md
+
+Update only the WebAppBridge.js entry with the new byte count and SHA-256.
+
+## B. Backend: Three files
+
+5. backend/app/apps_script_bridge.py
+
+Implement:
+
+- run_hmac_bridge_diagnostic().
+- Strict response canonicalization.
+- Response HMAC verification.
+- Exact identifier and timestamp validation.
+- Signed and unsigned response classification.
+- Single outbound attempt.
+- Maximum 15-second timeout.
+- Sanitized diagnostic logging.
+
+Reuse existing production signing and deterministic hash helpers.
+
+Do not modify existing governed write behavior.
+
+6. backend/app/routers/v2_erp.py
+
+Implement:
+
+POST /api/v2/control/bridge-diagnostic
+
+Requirements:
+
+- Existing authenticated user dependency.
+- OWNER_ADMIN authorization.
+- Strict JSON confirmation.
+- Strict intent header.
+- Production Origin validation.
+- Process-local rate limiter.
+- Single-in-flight guard.
+- Isolated diagnostic delegation.
+
+Do not register the diagnostic as a governed business action.
+
+7. backend/app/main.py
+
+Implement path-scoped Cache-Control middleware.
+
+Only affect:
+
+/api/v2/control/bridge-diagnostic
+
+It must apply to successful and unsuccessful responses, including authentication errors.
+
+## C. New offline tests: Two files
+
+8. backend/tests/test_bridge_diagnostic.py
+
+9. backend/tests/test_apps_script_bridge_diagnostic_vm.mjs
+
+Do not add a third Apps Script JavaScript file.
+
+Do not modify frontend files.
+
+---
+
+# PART 6. PROTECTED FILES
+
+These 14 files must remain byte-identical to the approved baseline.
+
+Capture SHA-256 before editing and verify again before committing.
+
+1. apps_script/WebAppBridge_BootstrapIntegration.js
+
+Baseline:
+621221586f073c1564b884abead5d1917fbfe06acc9500d935016f603c5331fa
+
+2. apps_script/BootstrapOwnerHandler.js
+
+Baseline:
+15e9026762a86855778928dbcb69686e72c4f6c86b657094e8d79708366084af
+
+3. apps_script/DatabaseReconciliationFix.js
+
+Baseline:
+9528f475e2ad962178cf4fd97a1a8f1c5d34b626d827dd99d321b1066fe09c91
+
+4. apps_script/SafeWriter.js
+
+Baseline:
+6c7492e06e65b7585e5dc266746264e9e1ef49302d0de4c8472ac0547b5bc24b
+
+5. apps_script/IdAllocator.js
+
+Baseline:
+c2066daea436b7f6704d2e2562eac927abff4131d2dafe2f834bdc8a0786b845
+
+6. apps_script/AuditAndExceptions.js
+
+Baseline:
+04350e26bfe571d538347d6b32393f1ce2cc323177884ef6551cff55bbc76394
+
+7. apps_script/Config.js
+
+Baseline:
+7d7fcbb3c66ac79ba3fb9529580ab9a5e5fb6f07a10579f51f98b7b4bd2a7bb9
+
+8. apps_script/appsscript.json
+
+Baseline:
+468928af3d7ab2b62309df74de96ec5f1a25773d0798896e31583e05e39e1b32
+
+9. backend/app/action_registry.py
+
+Baseline:
+1b8ef7bd3cb0229de33d3f4cb0b84f8d388b3a274710bd9bdecb0cf86669067a
+
+10. backend/app/accounting/transaction_coordinator.py
+
+Baseline:
+a002afb836102709790bb097f93ee81a9642a92036f5e7451f22c350a7f5b68f
+
+11. backend/app/config.py
+
+Baseline:
+44afe536183732dde0cb28538a2fb9a03073a4d09fd72e29adec0cdfc9e8cb6b
+
+12. backend/app/auth.py
+
+Baseline:
+8d83fe1d42d38189246ae785c942231b74abd0ed2dc05a563a8bbdc8d0c99c6c
+
+13. src/services/api.ts
+
+Baseline:
+13b0245f60718a7341bf731b03c1f123abe0d8c994181e2ceb7bbf4390b43a67
+
+14. src/utils/unknownOutcomeLock.ts
+
+Baseline:
+c7234e7370399f282a411cb189acdb7a8eea81323bbb92796ff418ef7f02cea7
+
+If a protected baseline does not match GitHub main:
+
+STOP and investigate.
+
+Do not blindly overwrite the file.
+
+After implementation:
+
+- All 14 hashes must match.
+- No protected file may appear in the Git diff.
+- No frontend file may change.
+
+---
+
+# PART 7. OWNER BOOTSTRAP PROTECTION
+
+The following Owner recovery state is strictly read-only.
+
+Owner User ID:
+
+USR-20261128-00001
+
+Owner Auth ID:
+
+AUTH-20261128-00001
+
+Bootstrap transaction:
+
+TXN-8E1722C03A8C45
+
+Incident:
+
+BOOTSTRAP_READBACK_VERIFICATION_FAILED
+
+Recovery state:
+
+RECOVERY_REQUIRED
+
+Recovery decision:
+
+QUARANTINED_BY_APPS_SCRIPT
+
+Preserve every KS_OWNER_BOOTSTRAP_* ScriptProperty.
+
+Never:
+
+- Rerun first-owner bootstrap.
+- Generate a new bootstrap token.
+- Create another Owner.
+- Manually edit or delete Users/AuthUsers rows.
+- Clear bootstrap quarantine.
+- Modify bootstrap recovery properties.
+- Fabricate a BOOTSTRAP_FIRST_OWNER AuditLog event.
+- Modify DatabaseReconciliationFix.js.
+
+Mission 20 is not an Owner bootstrap repair mission.
+
+The existing Owner must remain unchanged.
+
+---
+
+# PART 8. ZERO-WRITE SECURITY CONTRACT
+
+Three separate guarantees must be maintained.
+
+## A. ZERO BUSINESS-DATA WRITES
+
+No writes to:
+
+- Google Sheets business tabs.
+- Users.
+- AuthUsers.
+- IdAllocations.
+- AuditLog.
+- ExceptionRegister.
+- Transactions.
+- Any other business register.
+
+## B. ZERO DURABLE DATABASE WRITES
+
+No writes to:
+
+- Google Sheets.
+- SQLite.
+- MongoDB.
+- Apps Script ScriptProperties.
+
+Do not call the transaction coordinator.
+
+Do not call governed action handlers.
+
+Do not invoke business write functions.
+
+## C. TEMPORARY CACHE MUTATION PERMITTED
+
+One temporary Apps Script cache operation is authorized:
+
+CacheService.getScriptCache().put(
+  'KS_DIAG_NONCE_' + nonce,
+  '1',
+  660
+)
+
+TTL:
+
+660 seconds.
+
+Fail closed if CacheService is unavailable, returns null, or throws an error.
+
+Never fall back to ScriptProperties or Sheets.
+
+Disclose the limitations:
+
+- CacheService get/put is non-atomic.
+- Concurrent duplicate requests can race.
+- CacheService can evict entries early.
+- It is best-effort replay suppression, not an absolute distributed replay guarantee.
+
+## D. PERMITTED READS
+
+Existing get_current_user() authentication may perform its normal read-only lookups:
+
+- AuthUsers.
+- RevokedTokens.
+- Users.
+
+Apps Script may read:
+
+SALES_APPS_SCRIPT_SHARED_SECRET
+
+This is the only permitted ScriptProperties read inside the diagnostic.
+
+Do not read any KS_OWNER_BOOTSTRAP_* property.
+
+Inside the diagnostic handler:
+
+- No spreadsheet reads.
+- No spreadsheet writes.
+- No LockService.
+- No transaction coordinator.
+- No ScriptProperties writes.
+- No Apps Script logging.
+
+---
+
+# PART 9. EXACT REQUEST CONTRACT
+
+FastAPI endpoint:
+
+POST /api/v2/control/bridge-diagnostic
+
+Required headers:
+
+Authorization: Bearer <Owner JWT>
+
+Content-Type: application/json
+
+X-KS-Diagnostic-Intent: bridge-hmac-ping
+
+Required JSON body:
+
+{"confirm": true}
+
+Reject:
+
+- Missing authentication.
+- Invalid or revoked authentication.
+- Non-OWNER_ADMIN.
+- Incorrect confirmation.
+- Extra JSON keys.
+- Missing intent header.
+- Incorrect intent header.
+- Invalid production Origin.
+- Malformed JSON.
+- Wrong HTTP method.
+- Concurrent request.
+- Rate-limit exceeded.
+
+Allow absent Origin for an authenticated Owner CLI request.
+
+Do not add automatic retries.
+
+Do not create a frontend button.
+
+Do not use polling, page-load execution, timers, or prefetch.
+
+---
+
+# PART 10. EXACT HMAC CONTRACT
+
+Request action:
+
+BRIDGE_DIAGNOSTIC_PING
+
+Response action:
+
+BRIDGE_DIAGNOSTIC_PONG
+
+Contract version:
+
+2.0
+
+Signature algorithm:
+
+HMAC-SHA-256
+
+Transaction ID:
+
+DIAG-NO-TX
+
+Attempt number:
+
+1
+
+Target tab:
+
+__DIAGNOSTIC__
+
+Actor role:
+
+OWNER_ADMIN
+
+Diagnostic mode:
+
+ZERO_WRITE_HMAC_PING
+
+Identifiers:
+
+Correlation ID:
+
+DIAG-CORR-<16 lowercase hexadecimal characters>
+
+Nonce:
+
+DIAG-<32 lowercase hexadecimal characters>
+
+Challenge:
+
+CHG-<32 lowercase hexadecimal characters>
+
+Timestamp:
+
+UTC ISO-8601.
+
+Freshness:
+
+±300 seconds.
+
+Canonical request contains exactly these 11 fields:
+
+1. action
+2. actor_role
+3. actor_user_id
+4. attempt_number
+5. correlation_id
+6. nonce
+7. payload
+8. payload_hash
+9. target_tab
+10. timestamp
+11. transaction_id
+
+Outer wire envelope contains exactly:
+
+1. contract_version
+2. signature_alg
+3. signature
+4. canonical_envelope
+
+Use:
+
+- Compact JSON.
+- Sorted keys.
+- ASCII escaping.
+- Existing Python-compatible canonicalization.
+- Existing production HMAC signing helper.
+
+Do not create an alternative request signature scheme.
+
+Do not modify the existing request verifier.
+
+---
+
+# PART 11. FIVE-FIELD PAYLOAD HASH
+
+The payload hash must be computed over exactly:
+
+{
+  "action": "BRIDGE_DIAGNOSTIC_PING",
+  "actor_role": "OWNER_ADMIN",
+  "actor_user_id": "<validated actor ID>",
+  "payload": {
+    "challenge": "CHG-<32 lowercase hex>",
+    "diagnostic_mode": "ZERO_WRITE_HMAC_PING"
+  },
+  "target_tab": "__DIAGNOSTIC__"
+}
+
+Use the existing Python helper:
+
+compute_deterministic_payload_hash()
+
+In Apps Script recompute using:
+
+Utilities.computeDigest(
+  Utilities.DigestAlgorithm.SHA_256,
+  canonicalPayload,
+  Utilities.Charset.UTF_8
+)
+
+Convert the result into the expected lowercase hexadecimal format.
+
+Compare using the existing constant-time comparison helper.
+
+If the hash does not match:
+
+DIAGNOSTIC_PAYLOAD_HASH_MISMATCH
+
+Do not modify the existing request verifier to solve this issue.
+
+---
+
+# PART 12. APPS SCRIPT IMPLEMENTATION
+
+File:
+
+apps_script/WebAppBridge.js
+
+## Step 1A routing
+
+Insert the diagnostic interception immediately after successful request verification and actor identity validation.
+
+It must execute before:
+
+- BOOTSTRAP_FIRST_OWNER routing.
+- Target-tab validation.
+- ScriptLock acquisition.
+- Governed transaction routing.
+
+Approved routing pattern:
+
+if (action === 'BRIDGE_DIAGNOSTIC_PING') {
+  return ksBridgeJson_(ksDispatchBridgeDiagnostic_(req));
+}
+
+Preserve the actual existing variable names and local coding conventions.
+
+Do not change:
+
+- ksVerifySignedBridgeEnvelope_()
+- BOOTSTRAP_FIRST_OWNER routing.
+- ksValidateBridgeTargetTab_()
+- lock.waitLock()
+- ksRouteGovernedWrite_()
+- doGet()
+- doPost() verification sequence.
+- WebAppBridge_BootstrapIntegration.js.
+
+## Response signer
+
+Add:
+
+ksSignBridgeDiagnosticResponse_()
+
+Use only:
+
+ksComputeHmacSha256Hex_()
+
+This is the canonical existing Apps Script signing helper.
+
+No fallback helper.
+
+If unavailable, fail closed.
+
+## Diagnostic handler
+
+Add:
+
+ksDispatchBridgeDiagnostic_()
+
+Requirements:
+
+- Dedicated try/catch.
+- Strict OWNER_ADMIN validation.
+- Strict envelope validation.
+- Strict payload validation.
+- Five-field payload hash recomputation.
+- CacheService replay check.
+- Signed response generation.
+- No business operations.
+- No logs.
+
+### Strict validation
+
+Validate:
+
+transaction_id === DIAG-NO-TX
+
+target_tab === __DIAGNOSTIC__
+
+attempt_number === 1
+
+correlation ID regex:
+
+^DIAG-CORR-[0-9a-f]{16}$
+
+nonce regex:
+
+^DIAG-[0-9a-f]{32}$
+
+challenge regex:
+
+^CHG-[0-9a-f]{32}$
+
+payload_hash regex:
+
+^[0-9a-f]{64}$
+
+actor_user_id:
+
+Printable ASCII, 1 to 128 characters.
+
+Payload must contain exactly:
+
+challenge
+
+diagnostic_mode
+
+diagnostic_mode must equal:
+
+ZERO_WRITE_HMAC_PING
+
+### CacheService
+
+Use:
+
+CacheService.getScriptCache()
+
+Key:
+
+KS_DIAG_NONCE_<nonce>
+
+TTL:
+
+660 seconds.
+
+Outcomes:
+
+Cache unavailable:
+
+DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE
+
+Existing nonce:
+
+DIAGNOSTIC_REPLAY_DETECTED
+
+New nonce:
+
+Store the nonce and return:
+
+RECORDED_660S
+
+Cache errors must fail closed.
+
+---
+
+# PART 13. EXACT RESPONSE SIGNING CONTRACT
+
+Canonical response must contain exactly ten pipe-delimited fields:
+
+<action>|<contract_version>|<status>|<error_code_or_NONE>|<correlation_id>|<nonce>|<challenge_or_EMPTY>|<responder_timestamp>|<request_hmac_verified_bool>|<replay_cache_status>
+
+Allowed action:
+
+BRIDGE_DIAGNOSTIC_PONG
+
+Allowed contract:
+
+2.0
+
+Allowed status:
+
+DIAGNOSTIC_OK
+
+DIAGNOSTIC_REJECTED
+
+Allowed errors:
+
+DIAGNOSTIC_OWNER_ROLE_REQUIRED
+
+DIAGNOSTIC_INVALID_ENVELOPE
+
+DIAGNOSTIC_INVALID_PAYLOAD
+
+DIAGNOSTIC_PAYLOAD_HASH_MISMATCH
+
+DIAGNOSTIC_REPLAY_DETECTED
+
+DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE
+
+DIAGNOSTIC_INTERNAL_ERROR
+
+Allowed replay statuses:
+
+RECORDED_660S
+
+REPLAY_DETECTED
+
+UNAVAILABLE
+
+SKIPPED
+
+Validate every segment before signing and before verification.
+
+Reject:
+
+- Pipe injection.
+- Whitespace injection.
+- Control characters.
+- Invalid identifiers.
+- Invalid timestamps.
+- Unapproved error codes.
+- Invalid boolean values.
+- Invalid status/error combinations.
+
+All post-verification diagnostic outcomes must be signed.
+
+Pre-verification rejections from the existing verifier remain unsigned.
+
+Unsigned pre-verification errors must never be treated as proof of Apps Script HMAC compatibility.
+
+---
+
+# PART 14. FASTAPI IMPLEMENTATION
+
+## File
+
+backend/app/apps_script_bridge.py
+
+Add:
+
+run_hmac_bridge_diagnostic()
+
+Implement:
+
+- Identifier generation.
+- Request canonicalization.
+- Existing sign_envelope() reuse.
+- One outbound POST.
+- Maximum 15-second timeout.
+- No retry.
+- Response canonicalization.
+- Strict response signature verification.
+- Timestamp validation.
+- Correlation/nonce/challenge matching.
+- Signed/unsigned response distinction.
+- Sanitized logs.
+
+Use the existing:
+
+compute_deterministic_payload_hash()
+
+sign_envelope()
+
+_AppsScriptEchoRedirectHandler
+
+Do not modify normal transaction or governed write code.
+
+Do not log:
+
+- Shared secrets.
+- JWTs.
+- HMAC signatures.
+- Raw nonce.
+- Raw challenge.
+- Passwords.
+- Sensitive URLs.
+
+## Response validation
+
+Use:
+
+hmac.compare_digest()
+
+Validate all ten response fields.
+
+Require exact correlation ID, nonce and challenge echo.
+
+Require responder timestamp within ±300 seconds.
+
+Validate status/error/replay status combinations.
+
+## HTTP status mapping
+
+Successful diagnostic:
+
+200
+
+Missing/invalid request:
+
+400
+
+Authentication:
+
+401
+
+Authorization:
+
+403
+
+Method:
+
+405
+
+Rate limit:
+
+429
+
+Bridge protocol or signature error:
+
+502
+
+Bridge unavailable/cache unavailable:
+
+503
+
+Bridge timeout:
+
+504
+
+Preserve the distinction between:
+
+- apps_script_transport_http_status
+- apps_script_app_status
+- FastAPI client HTTP status
+
+Apps Script ContentService does not provide arbitrary HTTP status codes.
+
+Existing Apps Script responses may travel through:
+
+302 redirect → script.googleusercontent.com/macros/echo → HTTP 200 JSON.
+
+Therefore, do not confuse transport HTTP 200 with application-level diagnostic success.
+
+## File
+
+backend/app/routers/v2_erp.py
+
+Implement:
+
+POST /control/bridge-diagnostic
+
+Under existing /api/v2 router prefix.
+
+Use existing:
+
+Depends(get_current_user)
+
+is_owner(current_user)
+
+Origin allowlist:
+
+resolve_cors_origins(SALES_CORS_ORIGINS)
+
+Allow absent Origin for authenticated Owner CLI.
+
+Require strict application/json.
+
+Require exact intent header.
+
+Require exact body:
+
+{"confirm": true}
+
+Use:
+
+- Process-local non-blocking single-in-flight lock.
+- Six requests per 60 seconds per Owner.
+- No automatic retries.
+
+Delegate only to:
+
+apps_script_bridge.run_hmac_bridge_diagnostic()
+
+Do not call:
+
+- action_registry.
+- transaction_coordinator.
+- business database writers.
+- SQLite writers.
+- MongoDB writers.
+
+## File
+
+backend/app/main.py
+
+Add path-scoped middleware for:
+
+/api/v2/control/bridge-diagnostic
+
+Every response must include:
+
+Cache-Control: no-store, max-age=0
+
+Pragma: no-cache
+
+Cover:
+
+- 200
+- 400
+- 401
+- 403
+- 405
+- 429
+- 500
+- 502
+- 503
+- 504
+
+Do not modify unrelated routes.
+
+Do not modify auth.py.
+
+---
+
+# PART 15. OFFLINE BACKEND TESTS
+
+Create:
+
+backend/tests/test_bridge_diagnostic.py
+
+Implement the 27 backend test cases from the approved Mission 18/19 matrix.
+
+Cover:
+
+1. Unauthenticated 401.
+2. Non-owner 403.
+3. GET 405.
+4. Missing confirmation.
+5. False confirmation.
+6. Extra JSON keys.
+7. Missing intent header.
+8. Wrong intent header.
+9. Disallowed production Origin.
+10. Missing Origin accepted for authenticated Owner CLI.
+11. Malformed JSON.
+12. Rate-limit seventh request.
+13. Concurrent single-in-flight rejection.
+14. Bridge unconfigured.
+15. Timeout with exactly one outbound attempt.
+16. Google HTML response.
+17. Disallowed redirect.
+18. Malformed response JSON.
+19. Missing response signature.
+20. Tampered success signature.
+21. Tampered signed rejection signature.
+22. Delimiter/whitespace injection.
+23. Correlation/nonce/challenge mismatch.
+24. Responder timestamp skew.
+25. Signed payload-hash mismatch response.
+26. Signed replay/cache error response.
+27. Successful mutual-HMAC diagnostic.
+
+Also verify:
+
+- Cache-Control headers on success and error.
+- No automatic retries.
+- No secret leakage.
+- No nonce/challenge/signature leakage.
+- No transaction coordinator calls.
+- No action registry calls.
+- No database writes.
+
+Use mocked HTTP transport.
+
+Offline tests must never contact production.
+
+---
+
+# PART 16. APPS SCRIPT VM TESTS
+
+Create:
+
+backend/tests/test_apps_script_bridge_diagnostic_vm.mjs
+
+Execute actual repository Apps Script source using:
+
+Node vm.runInContext()
+
+Load actual:
+
+- Config.js
+- SafeWriter.js
+- IdAllocator.js
+- AuditAndExceptions.js
+- BootstrapOwnerHandler.js
+- WebAppBridge_BootstrapIntegration.js
+- WebAppBridge.js
+
+The real request verifier must execute.
+
+Do not mock or replace:
+
+ksVerifySignedBridgeEnvelope_()
+
+Use Node crypto to emulate the Google Apps Script crypto functions.
+
+Implement all 18 approved VM test cases.
+
+Cover:
+
+- Valid signed diagnostic.
+- Tampered HMAC.
+- Tampered canonical envelope.
+- Outer/inner mismatch.
+- Missing required field.
+- Invalid contract version.
+- Stale timestamp.
+- Invalid action.
+- Invalid payload hash with otherwise valid HMAC.
+- Invalid challenge.
+- Invalid actor role.
+- First nonce insertion with 660-second TTL.
+- Duplicate nonce.
+- CacheService unavailable.
+- CacheService exception.
+- Internal exception.
+- Cross-helper HMAC equivalence.
+- Strict zero-write spy verification.
+
+Spies must prove:
+
+SpreadsheetApp reads = 0.
+
+SpreadsheetApp writes = 0.
+
+LockService calls = 0.
+
+PropertiesService writes = 0.
+
+Only permitted ScriptProperties read:
+
+SALES_APPS_SCRIPT_SHARED_SECRET.
+
+No KS_OWNER_BOOTSTRAP_* reads.
+
+No KS_OWNER_BOOTSTRAP_* writes.
+
+Governed write routing calls = 0.
+
+Target-tab validation calls = 0.
+
+Bootstrap dispatch calls = 0.
+
+console.log calls = 0.
+
+Logger.log calls = 0.
+
+---
+
+# PART 17. REQUIRED REGRESSION TESTS
+
+Run the full backend suite:
+
+pytest backend/tests
+
+Run existing Apps Script bootstrap VM suite:
+
+node backend/tests/test_apps_script_bootstrap_vm.mjs
+
+Run new diagnostic VM suite:
+
+node backend/tests/test_apps_script_bridge_diagnostic_vm.mjs
+
+Run Apps Script entrypoint audit:
+
+pytest backend/tests/test_apps_script_webapp_entrypoints.py
+
+Verify existing cross-language HMAC tests.
+
+Verify existing CORS tests.
+
+Verify transaction coordinator tests.
+
+Verify all existing regression suites.
+
+Existing entrypoint audit must preserve:
+
+- Exactly 42 JavaScript files in apps_script/.
+- Exactly one doGet().
+- Exactly one doPost().
+- All 44 inventoried Apps Script project files.
+- Correct byte counts.
+- Correct SHA-256 hashes.
+- Exact mirror parity across the six merged Apps Script files.
+
+Do not add another JavaScript file to apps_script/.
+
+If an existing test fails before changes, establish that failure against the untouched baseline and document it.
+
+Never silently ignore new failures.
+
+---
+
+# PART 18. DIRECT COMMIT TO GITHUB MAIN
+
+The Owner explicitly requires direct commits to main.
+
+Before committing:
+
+1. Fetch latest main.
+2. Verify the starting commit.
+3. Verify clean working state.
+4. Capture protected SHA-256 hashes.
+5. Implement the nine approved files.
+6. Run all offline tests.
+7. Review the complete diff.
+8. Verify all 14 protected hashes.
+9. Verify mirror parity.
+10. Verify both manifests.
+11. Scan the diff for accidental secrets.
+12. Confirm no unapproved file changes.
+
+Only the nine approved files may appear in the change list.
+
+Commit directly to:
+
+main
+
+Use clear commit messages.
+
+Multiple commits are acceptable when they improve traceability.
+
+Do not:
+
+- Create a feature branch.
+- Create a PR.
+- Force-push.
+- Rewrite history.
+- Commit failing or untested code.
+- Commit secrets.
+
+After commit:
+
+Fetch main again.
+
+Verify the actual final main SHA.
+
+Verify the nine files contain the reviewed implementation.
+
+Verify the protected files remain unchanged.
+
+---
+
+# PART 19. APPS SCRIPT PRODUCTION DEPLOYMENT
+
+Apps Script deployment is authorized.
+
+Before deploying:
+
+1. Identify the existing bound Apps Script project.
+2. Identify the active Web App deployment ID.
+3. Record the current stable version.
+4. Verify the deployment URL.
+5. Verify the active deployed source against the expected baseline.
+6. Verify the target is the correct production project.
+7. Confirm the rollback version.
+8. Confirm ScriptProperties will remain unchanged.
+
+Deploy only the reviewed Apps Script changes.
+
+Use the existing Web App deployment ID.
+
+Create a new version.
+
+Never create a second unrelated Web App deployment.
+
+Never use:
+
+clasp push --force
+
+Never overwrite unrelated Apps Script files.
+
+Never modify ScriptProperties.
+
+After deployment:
+
+Check the existing HEALTH endpoint.
+
+Expected:
+
+HEALTHY
+
+verifier_loaded = true
+
+strict_audit_loaded = true
+
+bootstrap_handler_loaded = true
+
+Verify deployment version and source parity.
+
+If the active deployment cannot be identified or its source parity cannot be established, STOP deployment and report the exact blocker.
+
+---
+
+# PART 20. RENDER BACKEND DEPLOYMENT
+
+Render deployment is authorized.
+
+Identify the actual production backend service.
+
+Do not assume a service is production or development based only on its name.
+
+Verify:
+
+- Current deployment ID.
+- Current Git commit.
+- WEB_CONCURRENCY.
+- SALES_INSTANCE_COUNT.
+- SALES_CORS_ORIGINS.
+- Apps Script bridge configuration presence.
+- Rollback availability.
+
+Expected operational configuration:
+
+WEB_CONCURRENCY=1
+
+SALES_INSTANCE_COUNT=1
+
+Verify these from the live service dashboard or runtime configuration.
+
+Do not infer them solely from render.yaml.
+
+Do not print secret values or hashes.
+
+Do not change environment variables unless an essential, documented configuration issue is found.
+
+If configuration changes are needed, report the precise reason and impact before making them.
+
+Deploy the reviewed main commit.
+
+If Render automatically deploys from main, verify the actual deployment instead of creating a duplicate.
+
+After deployment:
+
+GET /health
+
+Require:
+
+HTTP 200.
+
+Existing Owner authentication remains functional.
+
+Apps Script bridge reports configured.
+
+No secrets appear in logs or responses.
+
+---
+
+# PART 21. EXACTLY ONE LIVE DIAGNOSTIC
+
+The Owner explicitly authorized one live diagnostic.
+
+Execute exactly one request.
+
+Endpoint:
+
+POST /api/v2/control/bridge-diagnostic
+
+Headers:
+
+Authorization: Bearer <existing Owner JWT>
+
+X-KS-Diagnostic-Intent: bridge-hmac-ping
+
+Content-Type: application/json
+
+Body:
+
+{"confirm": true}
+
+Use the existing authenticated OWNER_ADMIN context.
+
+Do not expose the Owner JWT.
+
+Do not print secrets.
+
+Do not execute a second diagnostic automatically.
+
+If the first request times out or returns an ambiguous result:
+
+STOP.
+
+Do not generate another nonce.
+
+Do not automatically retry.
+
+Report the uncertain result.
+
+### Successful response requirements
+
+Require:
+
+HTTP 200.
+
+status = DIAGNOSTIC_OK.
+
+response_authenticated = true.
+
+request_hmac_verified = true.
+
+response_hmac_verified = true.
+
+challenge_matched = true.
+
+replay_cache_status = RECORDED_660S.
+
+zero_business_data_writes = true.
+
+zero_durable_database_writes = true.
+
+temporary_cache_mutation = true.
+
+HTTP 200 alone is not success.
+
+The response must be cryptographically authenticated.
+
+---
+
+# PART 22. POST-DIAGNOSTIC VERIFICATION
+
+After the one live diagnostic:
+
+## A. Owner identity
+
+Verify:
+
+Users = 1.
+
+AuthUsers = 1.
+
+Existing Owner identity unchanged.
+
+## B. Reconciliation
+
+Call:
+
+GET /api/users/reconciliation
+
+Require:
+
+healthy = true.
+
+issue_count = 0.
+
+Users = 1.
+
+AuthUsers = 1.
+
+Require safe_to_modify = true if the endpoint returns that field.
+
+## C. Business-data integrity
+
+Verify:
+
+- No new AuditLog row.
+- No new ExceptionRegister row.
+- No new IdAllocations row.
+- No new business transaction.
+- No Google Sheets business record modification.
+- No SQLite transaction creation.
+- No MongoDB business record creation.
+
+## D. Bootstrap protection
+
+Verify all KS_OWNER_BOOTSTRAP_* properties are unchanged.
+
+Never print property values.
+
+If live access is unavailable, report NOT VERIFIED.
+
+Do not fabricate evidence.
+
+## E. Repository integrity
+
+Recalculate all 14 protected-file hashes.
+
+Verify they remain unchanged.
+
+Verify only the approved nine files changed.
+
+---
+
+# PART 23. ROLLBACK
+
+Rollback is authorized if required to protect the ERP.
+
+## Apps Script rollback
+
+Use the previously recorded stable version.
+
+Re-point the existing Web App deployment ID to that version.
+
+Preserve:
+
+- Deployment ID.
+- Deployment URL.
+- ScriptProperties.
+- Owner recovery state.
+- Business data.
+
+Verify HEALTH afterward.
+
+## Render rollback
+
+Use the previous successful deployment.
+
+Verify:
+
+GET /health = 200.
+
+Owner authentication works.
+
+GET /api/users/reconciliation is healthy.
+
+The diagnostic route is removed if the rolled-back version predates it.
+
+Never use destructive data repair as rollback.
+
+Never modify Owner bootstrap recovery records.
+
+---
+
+# PART 24. KNOWN LIMITATIONS
+
+Disclose these honestly in the final report:
+
+1. CacheService get/put is non-atomic.
+2. CacheService can evict entries early.
+3. Unsigned pre-verification errors cannot prove Apps Script identity.
+4. Process-local rate limiting is not distributed protection.
+5. The live diagnostic proves only the specific successful execution.
+6. A timeout with an uncertain result must not trigger an automatic retry.
+7. No frontend diagnostic UI is part of this mission.
+
+Do not claim absolute replay protection.
+
+Do not claim zero writes without actual evidence.
+
+---
+
+# PART 25. MISSION ACCEPTANCE GATES
+
+Mission 20 is complete only when all applicable gates are satisfied.
+
+| Gate | Requirement |
+|---|---|
+| 1 | Latest GitHub main baseline verified |
+| 2 | Nine-file implementation complete |
+| 3 | Apps Script mirror and manifests correct |
+| 4 | All 14 protected files unchanged |
+| 5 | Actual Apps Script verifier VM tests pass |
+| 6 | Backend diagnostic tests pass |
+| 7 | Existing regression suites pass |
+| 8 | Direct commits to main verified |
+| 9 | Apps Script deployment verified |
+| 10 | Render deployment verified |
+| 11 | Exactly one live diagnostic authenticated successfully |
+| 12 | Owner reconciliation healthy |
+| 13 | Zero business-data writes independently verified |
+| 14 | Owner bootstrap recovery state preserved |
+
+Use only:
+
+PASS
+
+FAIL
+
+NOT VERIFIED
+
+Do not mark an unverified condition PASS.
+
+If any gate fails, report it and stop the dependent operation.
+
+---
+
+# PART 26. FINAL MISSION REPORT
+
+Produce a detailed Mission 20 Completion Report.
+
+Include:
+
+1. Executive verdict.
+2. Starting GitHub main SHA.
+3. Final GitHub main SHA.
+4. Exact nine-file change list.
+5. Before/after SHA-256 values for changed files.
+6. All 14 protected-file integrity results.
+7. Apps Script source mirror parity.
+8. Manifest verification.
+9. Backend test results.
+10. Node VM test results.
+11. Full regression test results.
+12. GitHub commit references.
+13. Apps Script deployment ID.
+14. Apps Script deployed version.
+15. Render deployment ID.
+16. Render deployed commit SHA.
+17. Live health-check results.
+18. Live diagnostic result.
+19. Request and response HMAC verification flags.
+20. Owner reconciliation results.
+21. Business-data zero-write verification.
+22. Bootstrap quarantine preservation.
+23. Rollback references.
+24. Remaining risks.
+25. Final gate-by-gate PASS/FAIL/NOT VERIFIED table.
+
+Never include:
+
+- JWTs.
+- Passwords.
+- Shared secrets.
+- API keys.
+- HMAC signatures.
+- Raw nonces.
+- Raw challenges.
+- Sensitive ScriptProperties values.
+- Private authentication data.
+
+---
+
+# PART 27. START EXECUTION NOW
+
+You have direct GitHub access.
+
+Start by inspecting the latest main branch.
+
+Then:
+
+1. Verify source baseline.
+2. Verify protected files.
+3. Implement the nine approved files.
+4. Run the full offline test suite.
+5. Review the complete diff.
+6. Commit directly to main.
+7. Verify the committed source.
+8. Verify live Apps Script deployment identity and source parity.
+9. Deploy Apps Script.
+10. Verify Apps Script health.
+11. Verify live Render configuration and rollback readiness.
+12. Deploy Render.
+13. Verify backend health.
+14. Execute exactly one live diagnostic.
+15. Verify Owner reconciliation.
+16. Verify zero business-data writes.
+17. Verify bootstrap recovery preservation.
+18. Produce the final Mission 20 report.
+
+Do not respond with another planning document.
+
+Do not stop after repository inspection.
+
+Do not ask for repeated authorization.
+
+Do not fabricate results.
+
+Do not bypass security gates.
+
+Do not modify protected files.
+
+Do not touch Owner bootstrap recovery state.
+
+The Owner has authorized the complete Mission 20 workflow.
+
+BEGIN EXECUTION.

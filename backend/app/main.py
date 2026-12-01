@@ -136,6 +136,37 @@ app.add_middleware(
     **cors_kwargs,
 )
 
+
+class _BridgeDiagnosticNoStoreMiddleware:
+    """Path-scoped ASGI middleware enforcing no-store headers on /api/v2/control/bridge-diagnostic."""
+
+    TARGET_PATH = "/api/v2/control/bridge-diagnostic"
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("path") != self.TARGET_PATH:
+            await self.app(scope, receive, send)
+            return
+
+        async def _send_with_no_store(message):
+            if message.get("type") == "http.response.start":
+                raw_headers = [
+                    (k, v)
+                    for k, v in (message.get("headers") or [])
+                    if k.lower() not in (b"cache-control", b"pragma")
+                ]
+                raw_headers.append((b"cache-control", b"no-store, max-age=0"))
+                raw_headers.append((b"pragma", b"no-cache"))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, _send_with_no_store)
+
+
+app.add_middleware(_BridgeDiagnosticNoStoreMiddleware)
+
 # Register Routers
 app.include_router(auth.router)
 app.include_router(users.router)
