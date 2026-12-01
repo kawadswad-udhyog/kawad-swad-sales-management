@@ -5,4 +5,4 @@
 - `AuditAndExceptions.js` | bytes=10341 | sha256=`04350e26bfe571d538347d6b32393f1ce2cc323177884ef6551cff55bbc76394`
 - `BootstrapOwnerHandler.js` | bytes=45474 | sha256=`15e9026762a86855778928dbcb69686e72c4f6c86b657094e8d79708366084af`
 - `WebAppBridge_BootstrapIntegration.js` | bytes=15836 | sha256=`621221586f073c1564b884abead5d1917fbfe06acc9500d935016f603c5331fa`
-- `WebAppBridge.js` | bytes=62873 | sha256=`61e95b88015bbd78bced4723c28bd5ccf41e06fd8bb2a83bddc5147837a062b2`
+- `WebAppBridge.js` | bytes=63369 | sha256=`5ebff9bb2e67abfd2b2cc44b478108a98e05c2333f15f84b16f0d4bc9071e0e2`

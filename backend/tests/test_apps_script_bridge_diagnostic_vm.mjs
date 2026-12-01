@@ -594,18 +594,21 @@ function assertStrictZeroWrites(spies, label) {
     assert.equal(res.error_code, 'DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE');
     assert.equal(res.replay_cache_status, 'UNAVAILABLE');
     assert.equal(res.http_status, 503);
+    assert.equal(res.temporary_cache_mutation, false);
+    assert.equal(res.zero_business_data_writes, true);
+    assert.equal(res.zero_durable_database_writes, true);
     assert.equal(res.response_signature, computeExpectedResponseSignature(res));
     assertStrictZeroWrites(spies, 'VM-15');
   }
-  console.log('PASS VM-15: CacheService get/put exceptions failed closed with SIGNED DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE');
+  console.log('PASS VM-15: CacheService get/put exceptions failed closed with SIGNED DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE (temporary_cache_mutation=false)');
 }
 
 // ============================================================================
-// VM-16: Internal exception inside ksDispatchBridgeDiagnostic_ -> SIGNED DIAGNOSTIC_INTERNAL_ERROR
+// VM-16: Pre-cache internal exception inside ksDispatchBridgeDiagnostic_ -> SIGNED DIAGNOSTIC_INTERNAL_ERROR
 // ============================================================================
 {
   const { ctx, spies } = createDiagnosticGasVm();
-  // Inject runtime failure inside ksDiagnosticSha256Hex_ AFTER sharedSecret/corr/nonce are validated
+  // Inject runtime failure inside ksDiagnosticSha256Hex_ AFTER sharedSecret/corr/nonce are validated, BEFORE cache.put
   ctx.ksDiagnosticSha256Hex_ = function () {
     throw new Error('Simulated unexpected internal failure');
   };
@@ -614,11 +617,14 @@ function assertStrictZeroWrites(spies, label) {
   assert.equal(res.status, 'DIAGNOSTIC_REJECTED');
   assert.equal(res.error_code, 'DIAGNOSTIC_INTERNAL_ERROR');
   assert.equal(res.replay_cache_status, 'SKIPPED');
+  assert.equal(res.temporary_cache_mutation, false);
+  assert.equal(res.zero_business_data_writes, true);
+  assert.equal(res.zero_durable_database_writes, true);
   assert.equal(res.correlation_id, meta.correlation_id);
   assert.equal(res.nonce, meta.nonce);
   assert.equal(res.response_signature, computeExpectedResponseSignature(res));
   assertStrictZeroWrites(spies, 'VM-16');
-  console.log('PASS VM-16: Internal diagnostic exception failed closed with SIGNED DIAGNOSTIC_INTERNAL_ERROR');
+  console.log('PASS VM-16: Pre-cache internal diagnostic exception failed closed with SIGNED DIAGNOSTIC_INTERNAL_ERROR (temporary_cache_mutation=false)');
 }
 
 // ============================================================================
@@ -673,4 +679,141 @@ function assertStrictZeroWrites(spies, label) {
   console.log('PASS VM-18: All-digit challenge parity, strict zero-write spies, and bootstrap quarantine preservation verified');
 }
 
-console.log('\nALL 18 APPS SCRIPT DIAGNOSTIC VM SECURITY TESTS PASSED.');
+// ============================================================================
+// VM-19: Cache write succeeds, response signing fails -> temporary_cache_mutation MUST be true
+// ============================================================================
+{
+  // 19a: ksComputeHmacSha256Hex_ throws during response signing AFTER request verification & cache.put succeed
+  {
+    const { ctx, spies } = createDiagnosticGasVm();
+    const origHmac = ctx.ksComputeHmacSha256Hex_;
+    let hmacCalls = 0;
+    ctx.ksComputeHmacSha256Hex_ = function (msg, secret) {
+      hmacCalls++;
+      // Call 1 is real ksVerifySignedBridgeEnvelope_(); Call 2 is ksSignBridgeDiagnosticResponse_()
+      if (hmacCalls >= 2) {
+        throw new Error('Simulated response-signing crypto failure after cache.put');
+      }
+      return origHmac(msg, secret);
+    };
+    const { event, meta } = buildDiagnosticEvent();
+    const res = invokeDoPost(ctx, event);
+    assert.equal(spies.cachePuts.length, 1);
+    assert.equal(spies.cachePuts[0].key, 'KS_DIAG_NONCE_' + meta.nonce);
+    assert.equal(res.status, 'DIAGNOSTIC_REJECTED');
+    assert.equal(res.error_code, 'DIAGNOSTIC_SIGNING_FAILED');
+    assert.equal(res.response_signature, undefined);
+    assert.equal(res.temporary_cache_mutation, true);
+    assert.equal(res.replay_cache_status, 'RECORDED_660S');
+    assert.equal(res.zero_business_data_writes, true);
+    assert.equal(res.zero_durable_database_writes, true);
+    assertStrictZeroWrites(spies, 'VM-19a');
+  }
+
+  // 19b: ksComputeHmacSha256Hex_ removed after cache.put (direct signer fail-closed preservation)
+  {
+    const { ctx } = createDiagnosticGasVm();
+    ctx.ksComputeHmacSha256Hex_ = undefined;
+    const res = ctx.ksSignBridgeDiagnosticResponse_(
+      {
+        status: 'DIAGNOSTIC_OK',
+        action: 'BRIDGE_DIAGNOSTIC_PONG',
+        contract_version: '2.0',
+        http_status: 200,
+        error_code: null,
+        correlation_id: 'DIAG-CORR-0123456789abcdef',
+        nonce: 'DIAG-0123456789abcdef0123456789abcdef',
+        challenge: 'CHG-0123456789abcdef0123456789abcdef',
+        responder_timestamp: new Date().toISOString(),
+        request_hmac_verified: true,
+        replay_cache_status: 'RECORDED_660S',
+        zero_business_data_writes: true,
+        zero_durable_database_writes: true,
+        temporary_cache_mutation: true,
+      },
+      SHARED_SECRET
+    );
+    assert.equal(res.status, 'DIAGNOSTIC_REJECTED');
+    assert.equal(res.error_code, 'DIAGNOSTIC_SIGNING_FAILED');
+    assert.equal(res.response_signature, undefined);
+    assert.equal(res.temporary_cache_mutation, true);
+    assert.equal(res.replay_cache_status, 'RECORDED_660S');
+    assert.equal(res.zero_business_data_writes, true);
+    assert.equal(res.zero_durable_database_writes, true);
+  }
+  console.log('PASS VM-19: Cache write succeeds + response signing fails truthfully reports temporary_cache_mutation=true');
+}
+
+// ============================================================================
+// VM-20: Cache write succeeds, subsequent exception occurs -> temporary_cache_mutation MUST be true
+// ============================================================================
+{
+  // 20a: First post-cache call throws; catch block returns signed DIAGNOSTIC_INTERNAL_ERROR with temporary_cache_mutation=true
+  {
+    const { ctx, spies } = createDiagnosticGasVm();
+    const origSign = ctx.ksSignBridgeDiagnosticResponse_;
+    let signCalls = 0;
+    ctx.ksSignBridgeDiagnosticResponse_ = function (respObj, secret) {
+      signCalls++;
+      if (signCalls === 1) {
+        throw new Error('Simulated post-cache-write runtime exception');
+      }
+      return origSign(respObj, secret);
+    };
+    const { event, meta } = buildDiagnosticEvent();
+    const res = invokeDoPost(ctx, event);
+    assert.equal(spies.cachePuts.length, 1);
+    assert.equal(res.status, 'DIAGNOSTIC_REJECTED');
+    assert.equal(res.error_code, 'DIAGNOSTIC_INTERNAL_ERROR');
+    assert.equal(res.correlation_id, meta.correlation_id);
+    assert.equal(res.nonce, meta.nonce);
+    assert.equal(res.temporary_cache_mutation, true);
+    assert.equal(res.zero_business_data_writes, true);
+    assert.equal(res.zero_durable_database_writes, true);
+    assert.equal(res.response_signature, computeExpectedResponseSignature(res));
+    assertStrictZeroWrites(spies, 'VM-20a');
+  }
+
+  // 20b: Post-cache exception AND fallback signing also throws -> unsigned fail-closed internal error with temporary_cache_mutation=true
+  {
+    const { ctx, spies } = createDiagnosticGasVm();
+    ctx.ksSignBridgeDiagnosticResponse_ = function () {
+      throw new Error('Simulated total signer crash after cache.put');
+    };
+    const { event, meta } = buildDiagnosticEvent();
+    const res = invokeDoPost(ctx, event);
+    assert.equal(spies.cachePuts.length, 1);
+    assert.equal(res.status, 'DIAGNOSTIC_REJECTED');
+    assert.equal(res.error_code, 'DIAGNOSTIC_INTERNAL_ERROR');
+    assert.equal(res.correlation_id, meta.correlation_id);
+    assert.equal(res.nonce, meta.nonce);
+    assert.equal(res.response_signature, undefined);
+    assert.equal(res.replay_cache_status, 'RECORDED_660S');
+    assert.equal(res.temporary_cache_mutation, true);
+    assert.equal(res.zero_business_data_writes, true);
+    assert.equal(res.zero_durable_database_writes, true);
+    assertStrictZeroWrites(spies, 'VM-20b');
+  }
+  console.log('PASS VM-20: Cache write succeeds + subsequent exception truthfully reports temporary_cache_mutation=true');
+}
+
+// ============================================================================
+// VM-21: CacheService init throws -> fail closed with temporary_cache_mutation=false
+// ============================================================================
+{
+  const { ctx, spies } = createDiagnosticGasVm({ cacheInitThrows: true });
+  const { event } = buildDiagnosticEvent();
+  const res = invokeDoPost(ctx, event);
+  assert.equal(res.status, 'DIAGNOSTIC_REJECTED');
+  assert.equal(res.error_code, 'DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE');
+  assert.equal(res.replay_cache_status, 'UNAVAILABLE');
+  assert.equal(res.http_status, 503);
+  assert.equal(res.temporary_cache_mutation, false);
+  assert.equal(res.zero_business_data_writes, true);
+  assert.equal(res.zero_durable_database_writes, true);
+  assert.equal(res.response_signature, computeExpectedResponseSignature(res));
+  assertStrictZeroWrites(spies, 'VM-21');
+  console.log('PASS VM-21: CacheService init exception failed closed with temporary_cache_mutation=false');
+}
+
+console.log('\nALL 21 APPS SCRIPT DIAGNOSTIC VM SECURITY TESTS PASSED.');

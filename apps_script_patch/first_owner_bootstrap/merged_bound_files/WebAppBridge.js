@@ -1422,6 +1422,7 @@ function ksSignBridgeDiagnosticResponse_(respObj, sharedSecret) {
   const RE_ISO8601_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
   const RE_FORBIDDEN = /[\s|\x00-\x1f\x7f]/;
 
+  const cacheMutated = Boolean(respObj && respObj.temporary_cache_mutation === true);
   const unsignedSigningFailure = function () {
     return {
       status: 'DIAGNOSTIC_REJECTED',
@@ -1434,10 +1435,10 @@ function ksSignBridgeDiagnosticResponse_(respObj, sharedSecret) {
       challenge: '',
       responder_timestamp: new Date().toISOString(),
       request_hmac_verified: true,
-      replay_cache_status: 'SKIPPED',
+      replay_cache_status: cacheMutated ? 'RECORDED_660S' : 'SKIPPED',
       zero_business_data_writes: true,
       zero_durable_database_writes: true,
-      temporary_cache_mutation: false
+      temporary_cache_mutation: cacheMutated
     };
   };
 
@@ -1569,6 +1570,7 @@ function ksDispatchBridgeDiagnostic_(req) {
   let correlationId = '';
   let nonce = '';
   let safeChallenge = '';
+  let cacheMutationOccurred = false;
 
   const buildResponse = function (statusVal, httpStatus, errorCode, replayStatus, challengeVal, tempCacheMutated) {
     return {
@@ -1591,7 +1593,7 @@ function ksDispatchBridgeDiagnostic_(req) {
 
   const rejectSigned = function (errorCode, httpStatus, replayStatus, challengeVal) {
     return ksSignBridgeDiagnosticResponse_(
-      buildResponse('DIAGNOSTIC_REJECTED', httpStatus, errorCode, replayStatus, challengeVal, false),
+      buildResponse('DIAGNOSTIC_REJECTED', httpStatus, errorCode, replayStatus, challengeVal, cacheMutationOccurred),
       sharedSecret
     );
   };
@@ -1704,19 +1706,31 @@ function ksDispatchBridgeDiagnostic_(req) {
 
     try {
       cache.put(cacheKey, '1', 660);
+      cacheMutationOccurred = true;
     } catch (_cachePutErr) {
       return rejectSigned('DIAGNOSTIC_REPLAY_CACHE_UNAVAILABLE', 503, 'UNAVAILABLE', challenge);
     }
 
     return ksSignBridgeDiagnosticResponse_(
-      buildResponse('DIAGNOSTIC_OK', 200, null, 'RECORDED_660S', challenge, true),
+      buildResponse('DIAGNOSTIC_OK', 200, null, 'RECORDED_660S', challenge, cacheMutationOccurred),
       sharedSecret
     );
   } catch (_diagErr) {
     if (sharedSecret.length >= 32 && RE_CORR.test(correlationId) && RE_NONCE.test(nonce)) {
-      return rejectSigned('DIAGNOSTIC_INTERNAL_ERROR', 500, 'SKIPPED', safeChallenge);
+      try {
+        return rejectSigned('DIAGNOSTIC_INTERNAL_ERROR', 500, 'SKIPPED', safeChallenge);
+      } catch (_fallbackSignErr) {
+        // Fall through to unsigned fail-closed internal error preserving cacheMutationOccurred
+      }
     }
-    return buildResponse('DIAGNOSTIC_REJECTED', 500, 'DIAGNOSTIC_INTERNAL_ERROR', 'SKIPPED', '', false);
+    return buildResponse(
+      'DIAGNOSTIC_REJECTED',
+      500,
+      'DIAGNOSTIC_INTERNAL_ERROR',
+      cacheMutationOccurred ? 'RECORDED_660S' : 'SKIPPED',
+      safeChallenge,
+      cacheMutationOccurred
+    );
   }
 }
 
