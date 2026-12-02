@@ -6,7 +6,7 @@ import { Navigation, ViewType } from './components/Navigation';
 import { LoginModal } from './components/LoginModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WorkspaceId, WORKSPACES, getWorkspaceForRole } from './utils/workspaces';
-import { AlertTriangle, AlertCircle, RefreshCw, X, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, AlertCircle, RefreshCw, X, ShieldAlert, Clock, WifiOff } from 'lucide-react';
 
 export type StorageBannerMode =
   | 'NONE'
@@ -26,7 +26,7 @@ export function resolveStorageBannerMode(params: {
     return 'BACKEND_UNAVAILABLE';
   }
   if (!params.isGoogleSheetsConnected) {
-    return params.storageInitStatus === 'initializing'
+    return params.storageInitStatus === 'initializing' || params.storageInitStatus === 'not_started'
       ? 'INITIALIZING_SHEETS'
       : 'STORAGE_LOCKED_DISCONNECTED';
   }
@@ -85,6 +85,12 @@ const MainAppContent: React.FC = () => {
     capabilities,
     connectionError,
     reconnectGoogleSheets,
+    inactivityWarningSeconds,
+    staySignedIn,
+    logout,
+    isBrowserOffline,
+    lastWorkspaceSyncedAt,
+    isCachedDataPotentiallyStale,
   } = useStore();
 
   const [activeWorkspaceOverride, setActiveWorkspaceOverride] = useState<WorkspaceId | null>(null);
@@ -189,14 +195,80 @@ const MainAppContent: React.FC = () => {
     return <LoginModal />;
   }
 
+  const formatCountdown = (seconds: number): string => {
+    const safe = Math.max(0, Math.floor(seconds));
+    const mins = Math.floor(safe / 60);
+    const secs = safe % 60;
+    return `${mins}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  const inactivityWarningModal =
+    inactivityWarningSeconds !== null ? (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="inactivity-warning-title"
+        data-testid="inactivity-warning-modal"
+        className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4"
+      >
+        <div className="bg-white rounded-2xl border border-amber-300 shadow-2xl max-w-md w-full p-6 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+              <Clock size={20} />
+            </div>
+            <div className="min-w-0">
+              <h3
+                id="inactivity-warning-title"
+                className="text-base font-bold text-slate-900 m-0"
+              >
+                Session Inactivity Warning
+              </h3>
+              <p className="text-xs text-slate-600 mt-1 mb-0 leading-relaxed">
+                For security, you will be automatically signed out in{' '}
+                <strong className="text-amber-800 font-mono">
+                  {formatCountdown(inactivityWarningSeconds)}
+                </strong>{' '}
+                due to inactivity. Select <strong>Stay Signed In</strong> to continue working.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() =>
+                void logout({
+                  reason: 'You signed out from the inactivity warning prompt.',
+                  noticeType: 'info',
+                })
+              }
+              className="px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+            >
+              Sign Out Now
+            </button>
+            <button
+              type="button"
+              data-testid="stay-signed-in-btn"
+              onClick={staySignedIn}
+              className="px-4 py-2 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold shadow-xs cursor-pointer"
+            >
+              Stay Signed In
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
   if ((isEmployeeOnlyRole && !activeWorkspaceOverride) || isPreviewingEmployeePortal) {
     return (
-      <Suspense fallback={<ViewLoadingFallback />}>
-        <EmployeePortal
-          isOwnerPreviewing={isPreviewingEmployeePortal}
-          onExitPreview={() => setIsPreviewingEmployeePortal(false)}
-        />
-      </Suspense>
+      <>
+        {inactivityWarningModal}
+        <Suspense fallback={<ViewLoadingFallback />}>
+          <EmployeePortal
+            isOwnerPreviewing={isPreviewingEmployeePortal}
+            onExitPreview={() => setIsPreviewingEmployeePortal(false)}
+          />
+        </Suspense>
+      </>
     );
   }
 
@@ -271,6 +343,7 @@ const MainAppContent: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col antialiased">
+      {inactivityWarningModal}
       <Header
         currentView={currentView}
         onToggleMobileNav={() => setIsMobileNavOpen((prev) => !prev)}
@@ -280,6 +353,41 @@ const MainAppContent: React.FC = () => {
         isOwnerPreviewing={Boolean(activeWorkspaceOverride)}
         onExitWorkspacePreview={handleExitWorkspacePreview}
       />
+
+      {isCachedDataPotentiallyStale && (
+        <div
+          role="status"
+          data-testid="stale-cache-banner"
+          className="bg-slate-800 text-slate-100 px-4 py-2 flex items-center justify-between text-xs flex-wrap gap-2 border-b border-slate-700"
+        >
+          <div className="flex items-center gap-2">
+            <WifiOff size={15} className="text-amber-300 shrink-0" />
+            <div>
+              <span className="font-bold">
+                {isBrowserOffline ? 'Offline Mode — Cached Data May Be Stale:' : 'Storage Interrupted — Showing Last Synced View:'}
+              </span>{' '}
+              <span>
+                Last verified sync:{' '}
+                <strong className="font-mono">
+                  {lastWorkspaceSyncedAt ? new Date(lastWorkspaceSyncedAt).toLocaleTimeString() : 'Unknown'}
+                </strong>
+                . Read-only cached records remain visible while your session is valid; all writes remain locked until live storage reconnects.
+              </span>
+            </div>
+          </div>
+          {!isBrowserOffline && (
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={() => void refreshData()}
+              className="flex items-center gap-1.5 px-3 py-1 rounded bg-slate-700 hover:bg-slate-600 font-semibold text-xs transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={12} className={isRefreshing ? 'animate-spin' : ''} />
+              <span>{isRefreshing ? 'Revalidating…' : 'Revalidate Now'}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Critical Status Banners */}
       {(() => {

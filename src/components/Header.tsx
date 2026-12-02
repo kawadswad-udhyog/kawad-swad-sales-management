@@ -13,6 +13,8 @@ import {
   Database,
   Eye,
   ChevronDown,
+  ShieldOff,
+  WifiOff,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -37,14 +39,18 @@ export const Header: React.FC<HeaderProps> = ({
   const {
     currentUser,
     logout,
+    logoutAllDevices,
+    isLoggingOut,
     backendUrl,
     updateBackendUrl,
     isBackendConnected,
     isGoogleSheetsConnected,
     persistentWritesEnabled,
+    storageInitStatus,
     appsScriptBridgeConfigured,
     capabilities,
     connectionError,
+    isBrowserOffline,
     reconnectGoogleSheets,
     refreshData,
     isRefreshing,
@@ -52,6 +58,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
+  const [showLogoutMenu, setShowLogoutMenu] = useState(false);
   const [isReconnecting, setIsReconnecting] = useState(false);
 
   const role = String(currentUser?.role || '').toUpperCase();
@@ -61,7 +68,7 @@ export const Header: React.FC<HeaderProps> = ({
     ? WORKSPACES[activeWorkspaceId]
     : getWorkspaceForRole(currentUser?.role);
 
-  // Status configuration conforming to truthfulness rules
+  // Status configuration conforming to truthfulness rules (Defect M: distinguish initializing vs disconnected)
   let statusBadge = {
     label: 'Online',
     dot: 'bg-emerald-500',
@@ -70,7 +77,15 @@ export const Header: React.FC<HeaderProps> = ({
     icon: <CheckCircle2 size={13} className="text-emerald-600" />,
   };
 
-  if (!isBackendConnected) {
+  if (isBrowserOffline) {
+    statusBadge = {
+      label: 'Offline (Stale)',
+      dot: 'bg-slate-500',
+      text: 'text-slate-800',
+      bg: 'bg-slate-100 border-slate-300',
+      icon: <WifiOff size={13} className="text-slate-600" />,
+    };
+  } else if (!isBackendConnected) {
     statusBadge = {
       label: 'API Unavailable',
       dot: 'bg-red-500',
@@ -78,13 +93,24 @@ export const Header: React.FC<HeaderProps> = ({
       bg: 'bg-red-50 border-red-200',
       icon: <Server size={13} className="text-red-600" />,
     };
-  } else if (!isGoogleSheetsConnected || !persistentWritesEnabled) {
+  } else if (
+    !isGoogleSheetsConnected &&
+    (storageInitStatus === 'initializing' || storageInitStatus === 'not_started')
+  ) {
     statusBadge = {
-      label: 'Writes Locked',
+      label: 'Connecting Sheets…',
       dot: 'bg-amber-500 animate-pulse',
       text: 'text-amber-900',
       bg: 'bg-amber-50 border-amber-300',
-      icon: <Database size={13} className="text-amber-600" />,
+      icon: <RefreshCw size={13} className="text-amber-600 animate-spin" />,
+    };
+  } else if (!isGoogleSheetsConnected || !persistentWritesEnabled) {
+    statusBadge = {
+      label: 'Writes Locked',
+      dot: 'bg-red-500',
+      text: 'text-red-900',
+      bg: 'bg-red-50 border-red-300',
+      icon: <Database size={13} className="text-red-600" />,
     };
   } else if (capabilities && !appsScriptBridgeConfigured) {
     statusBadge = {
@@ -245,16 +271,56 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         )}
 
-        {/* Logout Button */}
-        <button
-          type="button"
-          onClick={() => logout()}
-          className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-          title="Sign out"
-          aria-label="Sign out"
-        >
-          <LogOut size={16} />
-        </button>
+        {/* Logout & All-Devices Session Menu */}
+        <div className="relative">
+          <button
+            type="button"
+            disabled={isLoggingOut}
+            onClick={() => setShowLogoutMenu((prev) => !prev)}
+            className="inline-flex items-center gap-1 p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+            title="Sign out options"
+            aria-label="Sign out options"
+            data-testid="logout-menu-trigger"
+          >
+            <LogOut size={16} />
+            <ChevronDown size={12} className="hidden sm:block" />
+          </button>
+
+          {showLogoutMenu && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setShowLogoutMenu(false)}
+              />
+              <div className="absolute right-0 mt-1 w-56 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-50 text-xs">
+                <button
+                  type="button"
+                  data-testid="logout-this-device-btn"
+                  onClick={() => {
+                    setShowLogoutMenu(false);
+                    void logout();
+                  }}
+                  className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
+                >
+                  <LogOut size={14} className="text-slate-500" />
+                  <span>Sign out (this device)</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="logout-all-devices-btn"
+                  onClick={() => {
+                    setShowLogoutMenu(false);
+                    void logoutAllDevices();
+                  }}
+                  className="w-full text-left px-3 py-2 flex items-center gap-2 text-red-700 hover:bg-red-50 font-semibold border-t border-slate-100 cursor-pointer"
+                >
+                  <ShieldOff size={14} className="text-red-600" />
+                  <span>Log out from all devices</span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Owner-Only Connection & Diagnostics Modal */}

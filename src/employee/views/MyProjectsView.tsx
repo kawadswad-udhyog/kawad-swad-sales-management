@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { apiFetch, createSubmissionNonce, isUnknownOutcomeError } from '../../services/api';
 import { ProjectItem, ProjectMilestoneItem } from '../types';
+import { StorageWriteLockNotice } from '../../components/common/StorageWriteLockNotice';
 import {
   Briefcase,
   CheckCircle2,
@@ -15,6 +16,8 @@ import {
 } from 'lucide-react';
 
 export const MyProjectsView: React.FC = () => {
+  const { persistentWritesEnabled, isGoogleSheetsConnected, storageInitStatus } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeMilestone, setActiveMilestone] = useState<ProjectMilestoneItem | null>(null);
@@ -49,7 +52,7 @@ export const MyProjectsView: React.FC = () => {
 
   const handleSubmitMilestone = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeMilestone || isSubmitting) return;
+    if (!activeMilestone || isSubmitting || isStorageWriteLocked) return;
     if (!notes.trim()) {
       setErrorMessage('Please describe the deliverable details.');
       return;
@@ -113,6 +116,8 @@ export const MyProjectsView: React.FC = () => {
           Contracts, deliverables, and payment milestones agreed with Kawad Swad Udhyog.
         </p>
       </div>
+
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} />}
 
       {isLoading ? (
         <div className="text-center py-12 text-xs text-slate-400">Loading projects…</div>
@@ -208,7 +213,9 @@ export const MyProjectsView: React.FC = () => {
                         <div className="mt-4 pt-3 border-t border-slate-100">
                           {ms.status !== 'APPROVED' && ms.status !== 'PAID' ? (
                             <button
+                              disabled={isStorageWriteLocked}
                               onClick={() => {
+                                if (isStorageWriteLocked) return;
                                 setActiveMilestone(ms);
                                 setNotes(ms.submission_notes || '');
                                 setLink(ms.submission_link || '');
@@ -216,7 +223,7 @@ export const MyProjectsView: React.FC = () => {
                                 setStatusMessage('');
                                 setSubmitNonce('');
                               }}
-                              className="w-full py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                              className="w-full py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs shadow-2xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               <Send size={13} />
                               <span>{ms.status === 'SUBMITTED' ? 'Update Submission' : 'Submit Deliverable'}</span>
@@ -315,8 +322,8 @@ export const MyProjectsView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                  disabled={isSubmitting || isStorageWriteLocked}
+                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5"
                 >
                   <Send size={14} />
                   <span>{isSubmitting ? 'Submitting…' : 'Submit for Review'}</span>

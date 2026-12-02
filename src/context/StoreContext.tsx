@@ -23,6 +23,7 @@ import {
   ApiHttpError,
   getAuthToken,
   setAuthToken,
+  logoutSessionRequest,
   getApiBaseUrl,
   setApiBaseUrl,
   fetchBackendHealth,
@@ -37,6 +38,15 @@ import {
   OwnerBootstrapStatus,
   OwnerBootstrapResponse,
 } from '../services/api';
+import {
+  USER_ACTIVITY_EVENTS,
+  createCrossTabSessionSync,
+  createSessionLifecycleController,
+  decodeJwtPayload,
+  isJwtExpired,
+  type CrossTabSessionSync,
+  type SessionLifecycleController,
+} from '../utils/sessionManager';
 
 export const HEALTH_POLL_INTERVAL_MS = 3000;
 export const HEALTH_POLL_MAX_WINDOW_MS = 54000;
@@ -253,7 +263,8 @@ export function createBoundedHealthPoller(options: BoundedHealthPollerOptions): 
         !summary.backendConnected &&
         (summary.healthErrorKind === 'timeout' || summary.healthErrorKind === 'network');
       const isInitializingSheets =
-        summary.backendConnected && summary.storageInitStatus === 'initializing';
+        summary.backendConnected &&
+        (summary.storageInitStatus === 'initializing' || summary.storageInitStatus === 'not_started');
       const shouldPoll = isInitializingSheets || isRecoverableTransportError;
 
       if (shouldPoll) {
@@ -372,7 +383,7 @@ export interface WorkspaceHydrationOutcome {
 }
 
 export interface WorkspaceHydratorOptions {
-  fetchWorkspace: () => Promise<WorkspacePayload>;
+  fetchWorkspace: (signal?: AbortSignal) => Promise<WorkspacePayload>;
   onLoading?: () => void;
   onSuccess: (payload: WorkspacePayload, outcome: WorkspaceHydrationOutcome) => void;
   onFailure: (outcome: WorkspaceHydrationOutcome, error: unknown) => void;
@@ -395,8 +406,11 @@ export function createWorkspaceHydrator(options: WorkspaceHydratorOptions): Work
   let state: WorkspaceLoadState = 'idle';
   let failedResources: string[] = [];
   let inFlight: Promise<WorkspaceHydrationOutcome> | null = null;
+  let activeAbortController: AbortController | null = null;
+  let generation = 0;
   let prevSheetsConnected = false;
   let recoveryTriggeredForOutage = false;
+  let pendingRecoveryReload = false;
 
   const load = (
     _reason: 'initial' | 'retry' | 'recovery' = 'initial'
@@ -405,12 +419,22 @@ export function createWorkspaceHydrator(options: WorkspaceHydratorOptions): Work
       return inFlight;
     }
 
+    const runGeneration = generation;
+    const controller = new AbortController();
+    activeAbortController = controller;
     state = 'loading';
     options.onLoading?.();
 
     const runPromise = (async (): Promise<WorkspaceHydrationOutcome> => {
       try {
-        const payload = await options.fetchWorkspace();
+        const payload = await options.fetchWorkspace(controller.signal);
+        if (runGeneration !== generation || controller.signal.aborted) {
+          return {
+            state: 'failed',
+            failedResources: [],
+            syncError: null,
+          };
+        }
         const syncErrors = Array.isArray(payload?._sync_errors) ? payload._sync_errors : [];
         const failedSet = new Set<string>(
           (Array.isArray(payload?._failed_resources) ? payload._failed_resources : []).concat(
@@ -436,6 +460,13 @@ export function createWorkspaceHydrator(options: WorkspaceHydratorOptions): Work
         options.onSuccess(payload, outcome);
         return outcome;
       } catch (err: unknown) {
+        if (runGeneration !== generation || controller.signal.aborted) {
+          return {
+            state: 'failed',
+            failedResources: [],
+            syncError: null,
+          };
+        }
         const detail = err instanceof Error && err.message ? err.message : 'Unexpected backend error';
         const syncError = `Unable to load workspace data from backend storage (${detail}). Dashboard figures may be unavailable until sync succeeds.`;
         state = 'failed';
@@ -455,6 +486,9 @@ export function createWorkspaceHydrator(options: WorkspaceHydratorOptions): Work
       if (inFlight === runPromise) {
         inFlight = null;
       }
+      if (activeAbortController === controller) {
+        activeAbortController = null;
+      }
     });
     return runPromise;
   };
@@ -467,6 +501,7 @@ export function createWorkspaceHydrator(options: WorkspaceHydratorOptions): Work
     if (!params.sheetsConnected) {
       prevSheetsConnected = false;
       recoveryTriggeredForOutage = false;
+      pendingRecoveryReload = false;
       return Promise.resolve(null);
     }
 
@@ -481,6 +516,25 @@ export function createWorkspaceHydrator(options: WorkspaceHydratorOptions): Work
       !recoveryTriggeredForOutage
     ) {
       recoveryTriggeredForOutage = true;
+      if (inFlight) {
+        pendingRecoveryReload = true;
+        const currentFlight = inFlight;
+        const runGeneration = generation;
+        return currentFlight.then(() => {
+          if (runGeneration !== generation || !pendingRecoveryReload) {
+            return null;
+          }
+          pendingRecoveryReload = false;
+          if (state === 'loaded') {
+            return {
+              state: 'loaded',
+              failedResources: [...failedResources],
+              syncError: null,
+            };
+          }
+          return load('recovery');
+        });
+      }
       return load('recovery');
     }
 
@@ -488,11 +542,17 @@ export function createWorkspaceHydrator(options: WorkspaceHydratorOptions): Work
   };
 
   const reset = () => {
+    generation += 1;
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+    }
     state = 'idle';
     failedResources = [];
     inFlight = null;
     prevSheetsConnected = false;
     recoveryTriggeredForOutage = false;
+    pendingRecoveryReload = false;
   };
 
   return {
@@ -577,7 +637,17 @@ export interface StoreContextType {
   backendUrl: string;
   updateBackendUrl: (url: string) => void;
   login: (username: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: (options?: { allDevices?: boolean; reason?: string; noticeType?: 'info' | 'warning' }) => Promise<void>;
+  logoutAllDevices: () => Promise<void>;
+  isLoggingOut: boolean;
+  activeSessionId: string | null;
+  inactivityWarningSeconds: number | null;
+  staySignedIn: () => void;
+  sessionNotice: { type: 'info' | 'warning'; message: string } | null;
+  clearSessionNotice: () => void;
+  isBrowserOffline: boolean;
+  lastWorkspaceSyncedAt: string | null;
+  isCachedDataPotentiallyStale: boolean;
   users: User[];
   createUser: (user: {
     user_id?: string;
@@ -743,11 +813,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
-      return !!localStorage.getItem('ks_token');
+      const tok = getAuthToken();
+      return Boolean(tok && !tok.startsWith('ks-local-jwt-') && !isJwtExpired(tok));
     }
     return false;
   });
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [inactivityWarningSeconds, setInactivityWarningSeconds] = useState<number | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<{ type: 'info' | 'warning'; message: string } | null>(null);
+  const [isBrowserOffline, setIsBrowserOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
+  const [lastWorkspaceSyncedAt, setLastWorkspaceSyncedAt] = useState<string | null>(null);
   const [isBackendConnected, setIsBackendConnected] = useState<boolean>(false);
   const [backendUrl, setBackendUrlState] = useState<string>(getApiBaseUrl());
 
@@ -798,6 +877,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const isAuthenticatedRef = useRef<boolean>(false);
   isAuthenticatedRef.current = Boolean(currentUser);
+  const currentUserRef = useRef<User | null>(null);
+  currentUserRef.current = currentUser;
+  const activeSessionIdRef = useRef<string | null>(null);
+  activeSessionIdRef.current = activeSessionId;
+  const pendingColdStartRestoreRef = useRef<boolean>(false);
+  const restoreSessionRef = useRef<(() => Promise<void>) | null>(null);
+  const sessionLifecycleRef = useRef<SessionLifecycleController | null>(null);
+  const crossTabSyncRef = useRef<CrossTabSessionSync | null>(null);
 
   const workspaceHydratorRef = useRef<WorkspaceHydrator | null>(null);
 
@@ -820,7 +907,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : summary.storageStatus
         );
         const token = getAuthToken();
-        const hasAuthSession = Boolean(isAuthenticatedRef.current || (token && !token.startsWith('ks-local-jwt-')));
+        const hasValidToken = Boolean(token && !token.startsWith('ks-local-jwt-') && !isJwtExpired(token));
+        if (
+          pendingColdStartRestoreRef.current &&
+          !isAuthenticatedRef.current &&
+          hasValidToken &&
+          summary.backendConnected &&
+          summary.sheetsConnected &&
+          summary.storageInitStatus === 'connected'
+        ) {
+          pendingColdStartRestoreRef.current = false;
+          void restoreSessionRef.current?.();
+        }
+        const hasAuthSession = Boolean(isAuthenticatedRef.current || hasValidToken);
         void workspaceHydratorRef.current?.onReadinessChange({
           authenticated: hasAuthSession,
           sheetsConnected: summary.sheetsConnected,
@@ -836,12 +935,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, []);
 
+  const clearSessionNotice = useCallback(() => setSessionNotice(null), []);
+
   const clearSyncError = () => setSyncError(null);
 
   const clearBusinessState = useCallback(() => {
     workspaceHydratorRef.current?.reset();
     setWorkspaceLoadState('idle');
     setWorkspaceFailedResources([]);
+    setLastWorkspaceSyncedAt(null);
     setSyncError(null);
     setProducts([]);
     setCustomers([]);
@@ -884,6 +986,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         appsScriptBridgeConfigured: next.appsScriptBridgeConfigured,
         storageInitStatus: next.storageInitStatus,
         storageStatus: next.storageStatus,
+      });
+      void workspaceHydratorRef.current?.onReadinessChange({
+        authenticated: Boolean(isAuthenticatedRef.current || getAuthToken()),
+        sheetsConnected: next.isGoogleSheetsConnected,
+        storageInitStatus: next.storageInitStatus,
       });
     } catch {
       // Non-fatal if user role or backend unavailable
@@ -950,6 +1057,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           typeof res.apps_script_bridge_configured === 'boolean'
             ? res.apps_script_bridge_configured
             : undefined,
+      });
+      void workspaceHydratorRef.current?.onReadinessChange({
+        authenticated: Boolean(isAuthenticatedRef.current || getAuthToken()),
+        sheetsConnected,
+        storageInitStatus: nextInitStatus,
       });
       if (res.success) {
         setSyncError(null);
@@ -1045,46 +1157,253 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     refreshData();
   };
 
-  const logout = useCallback(() => {
-    const token = getAuthToken();
-    if (token && !token.startsWith('ks-local-jwt-')) {
-      apiRequest('/api/auth/logout', { method: 'POST', silent: true }).catch(() => {});
+  const performLogout = useCallback(
+    async (options?: {
+      allDevices?: boolean;
+      reason?: string;
+      noticeType?: 'info' | 'warning';
+      skipBroadcast?: boolean;
+      skipServerCall?: boolean;
+    }): Promise<void> => {
+      const token = getAuthToken();
+      const prevUserId = currentUserRef.current?.user_id;
+      const prevSessionId = activeSessionIdRef.current || undefined;
+
+      sessionLifecycleRef.current?.stop();
+      pendingColdStartRestoreRef.current = false;
+      setInactivityWarningSeconds(null);
+      setAuthToken('');
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.removeItem('ks_user');
+          localStorage.removeItem('ks_token');
+          sessionStorage.removeItem('ks_current_view');
+        } catch {
+          // Safe fallback if storage is restricted
+        }
+      }
+      setCurrentUser(null);
+      setActiveSessionId(null);
+      setCapabilities(null);
+      setAppsScriptBridgeConfigured(false);
+      setSyncError(null);
+      clearBusinessState();
+
+      if (options?.reason) {
+        setSessionNotice({
+          type: options.noticeType || 'info',
+          message: options.reason,
+        });
+      }
+
+      if (!options?.skipBroadcast) {
+        crossTabSyncRef.current?.broadcastLogout({
+          allDevices: options?.allDevices,
+          userId: prevUserId,
+          sessionId: prevSessionId,
+          reason: options?.reason,
+        });
+      }
+
+      if (token && !token.startsWith('ks-local-jwt-') && !options?.skipServerCall) {
+        setIsLoggingOut(true);
+        try {
+          const result = await logoutSessionRequest(token, {
+            allDevices: Boolean(options?.allDevices),
+            timeoutMs: 5000,
+          });
+          if (!result.ok || !result.persisted || result.warning) {
+            setSessionNotice({
+              type: 'warning',
+              message:
+                result.warning ||
+                'Signed out on this device, but server-side session revocation could not be confirmed.',
+            });
+          } else if (options?.allDevices && !options?.reason) {
+            setSessionNotice({
+              type: 'info',
+              message: result.message || 'Signed out from all devices and revoked all active sessions.',
+            });
+          }
+        } finally {
+          setIsLoggingOut(false);
+        }
+      }
+    },
+    [clearBusinessState]
+  );
+
+  const logout = useCallback(
+    (options?: { allDevices?: boolean; reason?: string; noticeType?: 'info' | 'warning' }) =>
+      performLogout(options),
+    [performLogout]
+  );
+
+  const logoutAllDevices = useCallback(
+    () =>
+      performLogout({
+        allDevices: true,
+        reason: 'Signed out from all devices. Please sign in again to start a new session.',
+        noticeType: 'info',
+      }),
+    [performLogout]
+  );
+
+  const staySignedIn = useCallback(() => {
+    setInactivityWarningSeconds(null);
+    sessionLifecycleRef.current?.recordUserActivity({ force: true });
+  }, []);
+
+  // Production session lifecycle controller (15m inactivity, 2m warning, 2h absolute expiry)
+  useEffect(() => {
+    if (!currentUser) {
+      sessionLifecycleRef.current?.stop();
+      setInactivityWarningSeconds(null);
+      return;
     }
-    setAuthToken('');
+
+    const token = getAuthToken();
+    if (!token || token.startsWith('ks-local-jwt-')) {
+      return;
+    }
+
+    const controller = createSessionLifecycleController({
+      onWarning: (remainingSeconds) => {
+        setInactivityWarningSeconds(remainingSeconds);
+      },
+      onWarningDismissed: () => {
+        setInactivityWarningSeconds(null);
+      },
+      onTimeout: (reason) => {
+        void performLogout({
+          reason:
+            reason === 'absolute_expiry'
+              ? 'Your session reached the maximum 2-hour lifetime. Please sign in again.'
+              : 'You were automatically signed out after 15 minutes of inactivity.',
+          noticeType: 'info',
+        });
+      },
+    });
+    sessionLifecycleRef.current = controller;
+    controller.start(token);
+
+    const onUserInteraction = () => {
+      controller.recordUserActivity();
+    };
     if (typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem('ks_user');
-        localStorage.removeItem('ks_token');
-        sessionStorage.removeItem('ks_current_view');
-      } catch {
-        // Safe fallback if storage is restricted
+      for (const evtName of USER_ACTIVITY_EVENTS) {
+        window.addEventListener(evtName, onUserInteraction, { passive: true });
       }
     }
-    setCurrentUser(null);
-    setCapabilities(null);
-    setAppsScriptBridgeConfigured(false);
-    setSyncError(null);
-    clearBusinessState();
-  }, [clearBusinessState]);
 
-  // Multi-tab logout synchronization
-  useEffect(() => {
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === 'ks_token' && !e.newValue) {
-        logout();
+    return () => {
+      controller.stop();
+      if (sessionLifecycleRef.current === controller) {
+        sessionLifecycleRef.current = null;
+      }
+      if (typeof window !== 'undefined') {
+        for (const evtName of USER_ACTIVITY_EVENTS) {
+          window.removeEventListener(evtName, onUserInteraction);
+        }
       }
     };
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
-  }, [logout]);
+  }, [currentUser, activeSessionId, performLogout]);
 
+  // Live 1-second countdown while the 2-minute inactivity warning banner is visible
+  useEffect(() => {
+    if (inactivityWarningSeconds === null) return;
+    if (inactivityWarningSeconds <= 0) return;
+    const id = setInterval(() => {
+      setInactivityWarningSeconds((prev) => (prev !== null && prev > 0 ? prev - 1 : prev));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [inactivityWarningSeconds !== null]);
+
+  // Cross-tab logout, storage.clear(), and user-replacement synchronization
+  useEffect(() => {
+    const sync = createCrossTabSessionSync({
+      onRemoteLogout: (evt) => {
+        if (!isAuthenticatedRef.current && !getAuthToken()) return;
+        void performLogout({
+          skipBroadcast: true,
+          skipServerCall: true,
+          reason:
+            evt.type === 'LOGOUT_ALL'
+              ? 'Signed out from all devices in another tab. Please sign in again.'
+              : evt.reason || 'You were signed out in another tab.',
+          noticeType: 'info',
+        });
+      },
+      onSessionReplaced: (evt) => {
+        if (!isAuthenticatedRef.current && !getAuthToken()) return;
+        const localUid = currentUserRef.current?.user_id;
+        const localSid = activeSessionIdRef.current;
+        const isDifferentUser = Boolean(evt.userId && localUid && evt.userId !== localUid);
+        const isDifferentSession = Boolean(evt.sessionId && localSid && evt.sessionId !== localSid);
+        if (isDifferentUser || isDifferentSession) {
+          void performLogout({
+            skipBroadcast: true,
+            skipServerCall: true,
+            reason:
+              'Another account or session signed in on a different tab. This tab was signed out to preserve user isolation.',
+            noticeType: 'info',
+          });
+        }
+      },
+    });
+    crossTabSyncRef.current = sync;
+    return () => {
+      sync.dispose();
+      if (crossTabSyncRef.current === sync) {
+        crossTabSyncRef.current = null;
+      }
+    };
+  }, [performLogout]);
+
+  // Consistent 401 session expiration handler from both apiRequest() and apiFetch()
   useEffect(() => {
     const handleAuthExpired = () => {
-      logout();
+      void performLogout({
+        skipServerCall: true,
+        reason: 'Your session expired or was revoked on the server. Please sign in again.',
+        noticeType: 'info',
+      });
     };
     window.addEventListener('ks_auth_expired', handleAuthExpired);
     return () => window.removeEventListener('ks_auth_expired', handleAuthExpired);
-  }, [logout]);
+  }, [performLogout]);
+
+  // Browser offline / online recovery listeners (preserve valid session + stale cache while locking writes)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOffline = () => {
+      setIsBrowserOffline(true);
+      setIsBackendConnected(false);
+      setIsGoogleSheetsConnected(false);
+      setPersistentWritesEnabled(false);
+      setStorageStatus('BACKEND_UNAVAILABLE');
+      setConnectionError('Internet connection lost. Cached workspace data may be stale and writes are locked.');
+    };
+    const handleOnline = () => {
+      setIsBrowserOffline(false);
+      setConnectionError(null);
+      void (async () => {
+        const summary = await healthPollerRef.current?.runCheck({ resetPollWindow: true });
+        if (summary?.backendConnected && isAuthenticatedRef.current) {
+          await refreshCapabilities();
+          if (summary.sheetsConnected && summary.storageInitStatus === 'connected') {
+            await workspaceHydratorRef.current?.load('recovery');
+          }
+        }
+      })();
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [refreshCapabilities]);
 
   const addAuditLog = (
     action: string,
@@ -1131,6 +1450,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       username?: string;
       full_name?: string;
       role?: string;
+      session_id?: string;
     } | null = null;
 
     try {
@@ -1142,6 +1462,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         username?: string;
         full_name?: string;
         role?: string;
+        session_id?: string;
       }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ username: cleanUsername, password }),
@@ -1158,6 +1479,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           username?: string;
           full_name?: string;
           role?: string;
+          session_id?: string;
         }>('/auth/login', {
           method: 'POST',
           body: JSON.stringify({ username: cleanUsername, password }),
@@ -1180,7 +1502,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       throw new Error('Authentication failed: Server returned incomplete account role or identity.');
     }
 
+    // Clear any residual workspace state before switching into the newly authenticated user context.
+    clearBusinessState();
+    setSessionNotice(null);
+    setInactivityWarningSeconds(null);
     setAuthToken(res.access_token);
+
+    const decodedClaims = decodeJwtPayload(res.access_token);
+    const resolvedSessionId = String(res.session_id || decodedClaims?.sid || '').trim() || null;
+    setActiveSessionId(resolvedSessionId);
+
     const resolvedUsername = String(res.user?.username || res.username || cleanUsername).trim();
     const resolvedFullName = String(res.user?.full_name || res.full_name || resolvedUsername).trim();
 
@@ -1204,6 +1535,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // Safe fallback
       }
     }
+    crossTabSyncRef.current?.broadcastSessionReplaced({
+      userId: resolvedUserId,
+      sessionId: resolvedSessionId || undefined,
+    });
     setIsBackendConnected(true);
     setSyncError(null);
     setIsRefreshing(true);
@@ -1216,7 +1551,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   if (!workspaceHydratorRef.current) {
     workspaceHydratorRef.current = createWorkspaceHydrator({
-      fetchWorkspace: () => apiRequest<WorkspacePayload>('/api/workspace', { silent: true }),
+      fetchWorkspace: (signal) => apiRequest<WorkspacePayload>('/api/workspace', { silent: true, signal }),
       onLoading: () => {
         setWorkspaceLoadState('loading');
       },
@@ -1224,6 +1559,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const failedResources = new Set(outcome.failedResources);
         setWorkspaceLoadState(outcome.state);
         setWorkspaceFailedResources(outcome.failedResources);
+        setLastWorkspaceSyncedAt(new Date().toISOString());
 
         if (outcome.state === 'partial') {
           setStorageStatus('PARTIAL_SYNC');
@@ -1335,118 +1671,181 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
-  // Check existing session token on mount
-  useEffect(() => {
-    async function checkSession() {
-      const token = getAuthToken();
-      if (!token || token.startsWith('ks-local-jwt-')) {
-        if (token && token.startsWith('ks-local-jwt-')) {
-          setAuthToken('');
-          if (typeof window !== 'undefined') {
-            localStorage.removeItem('ks_user');
-          }
+  // Check existing session token on mount (enforcing pre-restore JWT expiry and 503 cold-start safety)
+  const checkSession = useCallback(async () => {
+    const token = getAuthToken();
+    if (!token || token.startsWith('ks-local-jwt-')) {
+      if (token && token.startsWith('ks-local-jwt-')) {
+        setAuthToken('');
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('ks_user');
         }
-        setIsLoading(false);
-        setCurrentUser(null);
-        return;
+      }
+      pendingColdStartRestoreRef.current = false;
+      setIsLoading(false);
+      setCurrentUser(null);
+      setActiveSessionId(null);
+      return;
+    }
+
+    // Defect B: reject locally expired or >2h tokens before attempting restore
+    if (isJwtExpired(token)) {
+      setAuthToken('');
+      pendingColdStartRestoreRef.current = false;
+      setCurrentUser(null);
+      setActiveSessionId(null);
+      clearBusinessState();
+      setSessionNotice({
+        type: 'info',
+        message: 'Your previous session expired. Please sign in again.',
+      });
+      setIsLoading(false);
+      return;
+    }
+
+    try {
+      let me: {
+        user_id: string;
+        full_name?: string;
+        username?: string;
+        role?: string;
+        must_change_password?: boolean;
+        session_id?: string;
+      };
+      try {
+        me = await apiRequest<{
+          user_id: string;
+          full_name?: string;
+          username?: string;
+          role?: string;
+          must_change_password?: boolean;
+          session_id?: string;
+        }>('/api/auth/me', { silent: true });
+      } catch (err: unknown) {
+        if (err instanceof ApiHttpError && err.status === 404) {
+          me = await apiRequest<{
+            user_id: string;
+            full_name?: string;
+            username?: string;
+            role?: string;
+            must_change_password?: boolean;
+            session_id?: string;
+          }>('/auth/me', { silent: true });
+        } else {
+          throw err;
+        }
       }
 
-      try {
-        let me: { user_id: string; full_name?: string; username?: string; role?: string; must_change_password?: boolean };
-        try {
-          me = await apiRequest<{ user_id: string; full_name?: string; username?: string; role?: string; must_change_password?: boolean }>('/api/auth/me', { silent: true });
-        } catch (err: unknown) {
-          if (err instanceof ApiHttpError && err.status === 404) {
-            me = await apiRequest<{ user_id: string; full_name?: string; username?: string; role?: string; must_change_password?: boolean }>('/auth/me', { silent: true });
-          } else {
-            throw err;
-          }
-        }
-
-        const authoritativeRole = String(me?.role || '').trim();
-        const verifiedUserId = String(me?.user_id || '').trim();
-        if (!verifiedUserId || !authoritativeRole) {
-          setAuthToken('');
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.removeItem('ks_user');
-              sessionStorage.removeItem('ks_current_view');
-            } catch {
-              // ignore
-            }
-          }
-          setCurrentUser(null);
-          clearBusinessState();
-          return;
-        }
-
-        const realUsername = String(me.username || verifiedUserId).trim();
-        const verifiedUser: User = {
-          user_id: verifiedUserId,
-          full_name: String(me.full_name || realUsername).trim(),
-          username: realUsername,
-          role: authoritativeRole as User['role'],
-          mobile: '',
-          email: '',
-          active: true,
-          created_at: new Date().toISOString(),
-          notes: '',
-        };
-        setCurrentUser(verifiedUser);
+      const authoritativeRole = String(me?.role || '').trim();
+      const verifiedUserId = String(me?.user_id || '').trim();
+      if (!verifiedUserId || !authoritativeRole) {
+        setAuthToken('');
         if (typeof window !== 'undefined') {
           try {
             localStorage.removeItem('ks_user');
+            sessionStorage.removeItem('ks_current_view');
           } catch {
             // ignore
           }
         }
-        setIsBackendConnected(true);
-        setSyncError(null);
-        setIsRefreshing(true);
-        void Promise.all([
-          loadInitialData(authoritativeRole),
-          refreshCapabilities(),
-          reconcileHealthAfterAuthSuccess(),
-        ]).finally(() => setIsRefreshing(false));
-      } catch (e: unknown) {
-        console.warn('Session verification warning:', e);
-        const msg = e instanceof Error ? e.message.toLowerCase() : '';
-        const status = e instanceof ApiHttpError ? e.status : undefined;
-        if (
-          status === 401 ||
-          status === 403 ||
-          msg.includes('401') ||
-          msg.includes('403') ||
-          msg.includes('unauthorized') ||
-          msg.includes('forbidden') ||
-          msg.includes('deactivated') ||
-          msg.includes('inactive') ||
-          msg.includes('session expired')
-        ) {
-          setAuthToken('');
-          if (typeof window !== 'undefined') {
-            try {
-              localStorage.removeItem('ks_user');
-              sessionStorage.removeItem('ks_current_view');
-            } catch {
-              // ignore
-            }
-          }
-          setCurrentUser(null);
-          clearBusinessState();
-        } else {
-          setIsBackendConnected(false);
-          setStorageStatus('BACKEND_UNAVAILABLE');
-          setSyncError('Backend API is unavailable. Governed operations and unverified reads are locked.');
-        }
-      } finally {
-        setIsLoading(false);
+        setCurrentUser(null);
+        setActiveSessionId(null);
+        clearBusinessState();
+        return;
       }
-    }
 
-    checkSession();
-    checkHealth();
-  }, [loadInitialData, checkHealth, clearBusinessState, refreshCapabilities, reconcileHealthAfterAuthSuccess]);
+      const decoded = decodeJwtPayload(token);
+      const resolvedSessionId = String(me.session_id || decoded?.sid || '').trim() || null;
+      setActiveSessionId(resolvedSessionId);
+
+      const realUsername = String(me.username || verifiedUserId).trim();
+      const verifiedUser: User = {
+        user_id: verifiedUserId,
+        full_name: String(me.full_name || realUsername).trim(),
+        username: realUsername,
+        role: authoritativeRole as User['role'],
+        mobile: '',
+        email: '',
+        active: true,
+        created_at: new Date().toISOString(),
+        notes: '',
+      };
+      pendingColdStartRestoreRef.current = false;
+      setCurrentUser(verifiedUser);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.removeItem('ks_user');
+        } catch {
+          // ignore
+        }
+      }
+      setIsBackendConnected(true);
+      setSyncError(null);
+      setIsRefreshing(true);
+      void Promise.all([
+        loadInitialData(authoritativeRole),
+        refreshCapabilities(),
+        reconcileHealthAfterAuthSuccess(),
+      ]).finally(() => setIsRefreshing(false));
+    } catch (e: unknown) {
+      console.warn('Session verification warning:', e);
+      const msg = e instanceof Error ? e.message.toLowerCase() : '';
+      const status = e instanceof ApiHttpError ? e.status : undefined;
+      if (
+        status === 401 ||
+        status === 403 ||
+        msg.includes('401') ||
+        msg.includes('403') ||
+        msg.includes('unauthorized') ||
+        msg.includes('forbidden') ||
+        msg.includes('deactivated') ||
+        msg.includes('inactive') ||
+        msg.includes('session expired')
+      ) {
+        pendingColdStartRestoreRef.current = false;
+        setAuthToken('');
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.removeItem('ks_user');
+            sessionStorage.removeItem('ks_current_view');
+          } catch {
+            // ignore
+          }
+        }
+        setCurrentUser(null);
+        setActiveSessionId(null);
+        clearBusinessState();
+        setSessionNotice({
+          type: 'info',
+          message: 'Your session expired or was revoked. Please sign in again.',
+        });
+      } else if (status === 503) {
+        // Defect I: Backend IS reachable, but Google Sheets is still initializing / temporarily unreachable.
+        // Do not clobber isBackendConnected = false; queue an automatic restore once health reports connected.
+        pendingColdStartRestoreRef.current = true;
+        setIsBackendConnected(true);
+        setIsGoogleSheetsConnected(false);
+        setPersistentWritesEnabled(false);
+        setStorageStatus('SHEETS_DISCONNECTED');
+        setSyncError(
+          'Google Sheets storage is currently connecting. Your session will verify automatically as soon as storage is ready.'
+        );
+      } else {
+        setIsBackendConnected(false);
+        setStorageStatus('BACKEND_UNAVAILABLE');
+        setSyncError('Backend API is unavailable. Governed operations and unverified reads are locked.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  }, [loadInitialData, clearBusinessState, refreshCapabilities, reconcileHealthAfterAuthSuccess]);
+
+  restoreSessionRef.current = checkSession;
+
+  useEffect(() => {
+    void checkSession();
+    void checkHealth();
+  }, [checkSession, checkHealth]);
 
   const refreshData = async () => {
     setIsRefreshing(true);
@@ -2239,6 +2638,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setApprovalRequests((prev) => prev.map((r) => (r.request_id === requestId ? updated : r)));
   };
 
+  const isCachedDataPotentiallyStale = Boolean(
+    currentUser &&
+      lastWorkspaceSyncedAt &&
+      (isBrowserOffline || !isBackendConnected || !isGoogleSheetsConnected)
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -2249,6 +2654,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateBackendUrl,
         login,
         logout,
+        logoutAllDevices,
+        isLoggingOut,
+        activeSessionId,
+        inactivityWarningSeconds,
+        staySignedIn,
+        sessionNotice,
+        clearSessionNotice,
+        isBrowserOffline,
+        lastWorkspaceSyncedAt,
+        isCachedDataPotentiallyStale,
         users,
         createUser,
         updateUser,

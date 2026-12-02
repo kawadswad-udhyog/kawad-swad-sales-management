@@ -9,7 +9,7 @@ import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
-from app.config import jwt_secret, SALES_TOKEN_HOURS
+from app.config import jwt_secret, SALES_TOKEN_HOURS, MAX_SESSION_HOURS
 from app.permissions import (
     is_owner,
     is_manager,
@@ -99,11 +99,19 @@ def password_needs_reset(hashed_password: str) -> bool:
 def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
     now_utc = datetime.now(timezone.utc)
     to_encode = data.copy()
-    expire = now_utc + (expires_delta or timedelta(hours=SALES_TOKEN_HOURS))
+    max_delta = timedelta(hours=MAX_SESSION_HOURS)
+    default_delta = min(timedelta(hours=SALES_TOKEN_HOURS), max_delta)
+    if expires_delta is None:
+        effective_delta = default_delta
+    else:
+        effective_delta = expires_delta if expires_delta <= max_delta else max_delta
+    expire = now_utc + effective_delta
+    sid = str(to_encode.get("sid") or uuid.uuid4())
     to_encode.update({
         "exp": expire,
-        "iat": int(now_utc.timestamp()),
+        "iat": round(now_utc.timestamp(), 6),
         "jti": str(uuid.uuid4()),
+        "sid": sid,
     })
     return jwt.encode(to_encode, jwt_secret(), algorithm="HS256")
 
@@ -225,11 +233,12 @@ def revoke_all_user_sessions(
 ) -> bool:
     """Invalidate all active sessions across all devices via Apps Script governed write."""
     clean_id = str(user_id or "").strip().lower()
-    now_epoch = time.time()
-    now_iso_str = datetime.now(timezone.utc).isoformat()
+    now_dt = datetime.now(timezone.utc)
+    now_epoch = now_dt.timestamp()
+    now_iso_str = now_dt.isoformat()
     _USER_REVOKED_AT[clean_id] = now_epoch
     reason_hash = hashlib.sha256(str(reason or "").encode("utf-8")).hexdigest()[:8].upper()
-    stable_nonce = str(nonce or "").strip() or f"REVOKE-SESS-{user_id}-{reason_hash}-{now_iso_str[:16]}"
+    stable_nonce = str(nonce or "").strip() or f"REVOKE-SESS-{user_id}-{reason_hash}-{uuid.uuid4().hex[:10].upper()}"
     effective_actor_id = str(actor_user_id or user_id or "").strip()
     resolved_role = _resolve_revocation_actor_role(
         effective_actor_id,
@@ -461,6 +470,25 @@ async def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] =
     user_id = str(uid).strip()
     payload = dict(payload)
     payload["user_id"] = user_id
+    payload["sid"] = str(payload.get("sid") or "")
+
+    # Defense-in-depth absolute session ceiling (2 hours max, even for pre-deploy tokens)
+    raw_iat = payload.get("iat")
+    if raw_iat is not None:
+        try:
+            iat_epoch = float(raw_iat)
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session timestamp is invalid. Please sign in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if iat_epoch > 0 and (time.time() - iat_epoch) > (MAX_SESSION_HOURS * 3600):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session exceeded the maximum 2-hour lifetime. Please sign in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
     # Always read fresh AuthUsers state (AUTH-04); never fall back to cached rows or JWT claims.
     row, auth_error = _auth_row_for(user_id, fresh=True)

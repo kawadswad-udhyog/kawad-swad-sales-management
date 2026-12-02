@@ -45,7 +45,7 @@ services:
       - key: SALES_ENV
         value: production
       - key: SALES_TOKEN_HOURS
-        value: "8"
+        value: "2"
       - key: WEB_CONCURRENCY
         value: "1"
       - key: SALES_INSTANCE_COUNT

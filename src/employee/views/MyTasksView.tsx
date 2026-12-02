@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { apiFetch, createSubmissionNonce, isUnknownOutcomeError } from '../../services/api';
 import { TaskItem } from '../types';
+import { StorageWriteLockNotice } from '../../components/common/StorageWriteLockNotice';
 import {
   CheckSquare,
   Clock,
@@ -16,6 +17,8 @@ import {
 } from 'lucide-react';
 
 export const MyTasksView: React.FC = () => {
+  const { persistentWritesEnabled, isGoogleSheetsConnected, storageInitStatus } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [filter, setFilter] = useState<string>('ALL');
   const [isLoading, setIsLoading] = useState(true);
@@ -51,7 +54,7 @@ export const MyTasksView: React.FC = () => {
 
   const handleSubmitTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeTask || isSubmitting) return;
+    if (!activeTask || isSubmitting || isStorageWriteLocked) return;
     if (!submissionNotes.trim()) {
       setSubmitError('Please provide submission notes detailing the work done.');
       return;
@@ -141,6 +144,8 @@ export const MyTasksView: React.FC = () => {
         </div>
       </div>
 
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} />}
+
       {/* Tasks List */}
       {isLoading ? (
         <div className="text-center py-12 text-xs text-slate-400">Loading assignments…</div>
@@ -223,7 +228,9 @@ export const MyTasksView: React.FC = () => {
               <div className="mt-4 pt-3 border-t border-slate-100">
                 {task.status !== 'APPROVED' && task.status !== 'COMPLETED' ? (
                   <button
+                    disabled={isStorageWriteLocked}
                     onClick={() => {
+                      if (isStorageWriteLocked) return;
                       setActiveTask(task);
                       setSubmissionNotes(task.submission_notes || '');
                       setProofUrl(task.proof_url || '');
@@ -231,7 +238,7 @@ export const MyTasksView: React.FC = () => {
                       setSubmitSuccess('');
                       setSubmitNonce('');
                     }}
-                    className="w-full py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="w-full py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs shadow-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Send size={13} />
                     <span>{task.status === 'SUBMITTED' ? 'Edit Submission' : 'Submit Deliverable'}</span>
@@ -326,8 +333,8 @@ export const MyTasksView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                  disabled={isSubmitting || isStorageWriteLocked}
+                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-1.5"
                 >
                   <Send size={14} />
                   <span>{isSubmitting ? 'Submitting…' : 'Submit for Review'}</span>

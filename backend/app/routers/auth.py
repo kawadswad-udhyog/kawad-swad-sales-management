@@ -1,7 +1,9 @@
 import asyncio
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import time
+import uuid
 from typing import Dict, List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends, BackgroundTasks, Request
 from fastapi.security import HTTPAuthorizationCredentials
@@ -9,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from app.apps_script_bridge import apps_script_bridge
 from app.config import (
+    INACTIVITY_TIMEOUT_SECONDS,
+    MAX_SESSION_HOURS,
     SALES_LOGIN_MAX_ATTEMPTS,
     SALES_LOGIN_LOCKOUT_SECONDS,
     SALES_OWNER_BOOTSTRAP_MAX_ATTEMPTS,
@@ -26,16 +30,20 @@ from app.sheets import db
 from app.auth import (
     verify_password,
     create_access_token,
+    decode_access_token,
     get_current_user,
     hash_password,
     is_account_active,
     is_account_deactivated,
     password_needs_reset,
     revoke_token,
+    revoke_all_user_sessions,
     require_sheets_connection,
     resolve_user_full_name,
     _validate_authoritative_role,
+    _REVOKED_TOKENS,
     _USER_REVOKED_AT,
+    _token_identifier,
     security,
 )
 from app.accounting.transaction_coordinator import tx_coordinator
@@ -84,6 +92,7 @@ def _token_for(row: dict) -> TokenResponse:
     role = ui_role(authoritative_role)
     full_name = resolve_user_full_name(user_id, auth_row=row, fallback=raw_username or user_id)
     must_change = str(row.get("must_change_password", "false")).strip().lower() == "true"
+    session_id = str(uuid.uuid4())
     token = create_access_token({
         "sub": user_id,
         "user_id": user_id,
@@ -91,7 +100,12 @@ def _token_for(row: dict) -> TokenResponse:
         "full_name": full_name,
         "role": authoritative_role,
         "must_change_password": must_change,
+        "sid": session_id,
     })
+    decoded = decode_access_token(token) or {}
+    expires_at_iso = None
+    if decoded.get("exp"):
+        expires_at_iso = datetime.fromtimestamp(float(decoded["exp"]), tz=timezone.utc).isoformat()
     return TokenResponse(
         access_token=token,
         token_type="bearer",
@@ -100,6 +114,10 @@ def _token_for(row: dict) -> TokenResponse:
         full_name=full_name,
         role=role,
         must_change_password=must_change,
+        session_id=session_id,
+        expires_at=expires_at_iso,
+        max_session_seconds=MAX_SESSION_HOURS * 3600,
+        inactivity_timeout_seconds=INACTIVITY_TIMEOUT_SECONDS,
     )
 
 
@@ -274,6 +292,7 @@ async def logout(
     current_user: dict = Depends(get_current_user),
 ):
     user_id = str(current_user.get("user_id") or "")
+    session_id = str(current_user.get("sid") or "")
     persisted = True
     if credentials and credentials.credentials:
         persisted = revoke_token(
@@ -282,26 +301,89 @@ async def logout(
             reason="User logged out",
             actor_role=str(current_user.get("role") or ""),
         )
-    db.log_audit(user_id, "LOGOUT", "AuthUsers", user_id, reason="User logged out and session revoked")
+    db.log_audit(user_id, "LOGOUT", "AuthUsers", user_id, reason="User logged out and single-device session revoked")
     if not persisted:
         return {
             "ok": True,
             "persisted": False,
+            "session_id": session_id,
             "warning": "Token revoked in local process memory only; persistent RevokedTokens bridge write did not confirm.",
             "message": "Signed out locally; persistent cross-worker revocation could not be confirmed.",
         }
-    return {"ok": True, "message": "Signed out and session revoked successfully", "persisted": True}
+    return {
+        "ok": True,
+        "message": "Signed out and session revoked successfully",
+        "persisted": True,
+        "session_id": session_id,
+    }
+
+
+@router.post("/api/auth/logout-all")
+@router.post("/auth/logout-all")
+async def logout_all_devices(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    current_user: dict = Depends(get_current_user),
+):
+    """Invalidate every active session for the authenticated user across all devices."""
+    user_id = str(current_user.get("user_id") or "")
+    session_id = str(current_user.get("sid") or "")
+    actor_role = str(current_user.get("role") or "")
+    if credentials and credentials.credentials:
+        raw_token = credentials.credentials
+        token_id = _token_identifier(raw_token, current_user)
+        _REVOKED_TOKENS.add(token_id)
+        _REVOKED_TOKENS.add(raw_token)
+    persisted = revoke_all_user_sessions(
+        user_id=user_id,
+        reason="User logged out from all devices",
+        raise_on_failure=False,
+        actor_user_id=user_id,
+        actor_role=actor_role,
+    )
+    db.log_audit(
+        user_id,
+        "LOGOUT_ALL_DEVICES",
+        "AuthUsers",
+        user_id,
+        reason="User logged out from all devices and revoked all sessions",
+    )
+    if not persisted:
+        return {
+            "ok": True,
+            "persisted": False,
+            "all_devices_revoked": True,
+            "session_id": session_id,
+            "warning": "All sessions were revoked in server memory, but persistent AuthUsers revocation could not be confirmed. If the server restarts before storage recovers, please sign out from all devices again.",
+            "message": "Signed out from all devices in server memory; persistent storage revocation could not be confirmed.",
+        }
+    return {
+        "ok": True,
+        "persisted": True,
+        "all_devices_revoked": True,
+        "session_id": session_id,
+        "message": "Signed out from all devices and revoked all active sessions.",
+    }
 
 
 @router.get("/api/auth/me")
 @router.get("/auth/me")
 async def get_me(current_user: dict = Depends(get_current_user)):
+    expires_at_iso = None
+    if current_user.get("exp"):
+        try:
+            expires_at_iso = datetime.fromtimestamp(float(current_user["exp"]), tz=timezone.utc).isoformat()
+        except (TypeError, ValueError):
+            expires_at_iso = None
     return {
         "user_id": current_user.get("user_id"),
         "full_name": current_user.get("full_name"),
         "username": current_user.get("username"),
         "role": ui_role(str(current_user.get("role") or "")),
         "must_change_password": bool(current_user.get("must_change_password")),
+        "session_id": str(current_user.get("sid") or ""),
+        "expires_at": expires_at_iso,
+        "max_session_seconds": MAX_SESSION_HOURS * 3600,
+        "inactivity_timeout_seconds": INACTIVITY_TIMEOUT_SECONDS,
     }
 
 

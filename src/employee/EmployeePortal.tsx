@@ -10,6 +10,7 @@ import { MyAttendanceView } from './views/MyAttendanceView';
 import { MySalaryView } from './views/MySalaryView';
 import { MyProjectsView } from './views/MyProjectsView';
 import { MyProfileView } from './views/MyProfileView';
+import { WifiOff } from 'lucide-react';
 
 interface EmployeePortalProps {
   onExitPreview?: () => void;
@@ -20,6 +21,7 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
   onExitPreview,
   isOwnerPreviewing = false,
 }) => {
+  const { isBrowserOffline, isCachedDataPotentiallyStale, lastWorkspaceSyncedAt } = useStore();
   const [currentView, setCurrentView] = useState<EmployeeViewType>('overview');
   const [isOpenMobile, setIsOpenMobile] = useState(false);
   const [pendingTasksCount, setPendingTasksCount] = useState(0);
@@ -68,6 +70,25 @@ export const EmployeePortal: React.FC<EmployeePortalProps> = ({
         onExitPreview={onExitPreview}
         isOwnerPreviewing={isOwnerPreviewing}
       />
+
+      {(isBrowserOffline || isCachedDataPotentiallyStale) && (
+        <div
+          role="status"
+          data-testid="employee-stale-cache-banner"
+          className="bg-slate-800 text-slate-100 px-4 py-2 flex items-center gap-2 text-xs border-b border-slate-700"
+        >
+          <WifiOff size={14} className="text-amber-300 shrink-0" />
+          <span>
+            <strong>
+              {isBrowserOffline ? 'Offline — Cached Data May Be Stale:' : 'Storage Interrupted — Data May Be Stale:'}
+            </strong>{' '}
+            {lastWorkspaceSyncedAt
+              ? `Last sync ${new Date(lastWorkspaceSyncedAt).toLocaleTimeString()}. `
+              : ''}
+            Read-only records remain visible; write submissions are locked until live storage reconnects.
+          </span>
+        </div>
+      )}
 
       <div className="flex-1 flex w-full">
         <EmployeeSidebar

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { apiFetch, createSubmissionNonce, isUnknownOutcomeError } from '../../services/api';
+import { StorageWriteLockNotice } from '../../components/common/StorageWriteLockNotice';
 import {
   User,
   Phone,
@@ -16,7 +17,8 @@ import {
 } from 'lucide-react';
 
 export const MyProfileView: React.FC = () => {
-  const { currentUser } = useStore();
+  const { currentUser, persistentWritesEnabled, isGoogleSheetsConnected, storageInitStatus } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
   const [profile, setProfile] = useState<any>(null);
   const [mobile, setMobile] = useState('');
   const [email, setEmail] = useState('');
@@ -59,7 +61,7 @@ export const MyProfileView: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSaving) return;
+    if (isSaving || isStorageWriteLocked) return;
     const activeNonce = saveNonce || createSubmissionNonce('EMP-PROF');
     if (!saveNonce) setSaveNonce(activeNonce);
     setIsSaving(true);
@@ -116,6 +118,8 @@ export const MyProfileView: React.FC = () => {
           Review your official employee profile and keep emergency contact & payout accounts updated.
         </p>
       </div>
+
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} />}
 
       {statusMessage && (
         <div className="p-3.5 rounded-xl bg-emerald-50 text-emerald-800 text-xs border border-emerald-200 flex items-center gap-2">
@@ -260,8 +264,8 @@ export const MyProfileView: React.FC = () => {
         <div className="pt-3 border-t border-slate-100 flex justify-end">
           <button
             type="submit"
-            disabled={isSaving}
-            className="px-6 py-2.5 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            disabled={isSaving || isStorageWriteLocked}
+            className="px-6 py-2.5 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Save size={14} />
             <span>{isSaving ? 'Saving Changes…' : 'Save Details'}</span>

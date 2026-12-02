@@ -46,6 +46,10 @@ class TokenResponse(BaseModel):
     full_name: str
     role: str
     must_change_password: bool = False
+    session_id: Optional[str] = None
+    expires_at: Optional[str] = None
+    max_session_seconds: int = 7200
+    inactivity_timeout_seconds: int = 900
 
 class UserProfile(BaseModel):
     user_id: str

@@ -14,7 +14,22 @@ SALES_CORS_ORIGINS = os.getenv(
     "SALES_CORS_ORIGINS",
     "https://kawad-swad-sales-frontend.onrender.com,http://localhost:3000,http://127.0.0.1:3000",
 ).strip()
-SALES_TOKEN_HOURS = int(os.getenv("SALES_TOKEN_HOURS", "8"))
+MAX_SESSION_HOURS = 2
+INACTIVITY_TIMEOUT_SECONDS = 15 * 60
+INACTIVITY_WARNING_SECONDS = 2 * 60
+
+
+def resolve_session_token_hours(raw_value: Optional[str] = None) -> int:
+    """Resolve JWT session duration in hours, strictly capped at MAX_SESSION_HOURS (2h)."""
+    candidate = os.getenv("SALES_TOKEN_HOURS", str(MAX_SESSION_HOURS)) if raw_value is None else raw_value
+    try:
+        parsed = int(str(candidate).strip())
+    except (TypeError, ValueError):
+        return MAX_SESSION_HOURS
+    return max(1, min(parsed, MAX_SESSION_HOURS))
+
+
+SALES_TOKEN_HOURS = resolve_session_token_hours()
 SALES_ENV = os.getenv("SALES_ENV", "development").strip().lower()
 
 # Blueprint v2.1 Apps Script Single-Write-Owner Bridge Configuration

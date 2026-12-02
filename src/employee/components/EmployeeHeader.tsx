@@ -1,6 +1,6 @@
 import React from 'react';
 import { useStore } from '../../context/StoreContext';
-import { Menu, LogOut, ArrowLeft, Shield } from 'lucide-react';
+import { Menu, LogOut, ArrowLeft, ShieldOff, Database, WifiOff } from 'lucide-react';
 
 interface EmployeeHeaderProps {
   onToggleMobileNav: () => void;
@@ -13,7 +13,17 @@ export const EmployeeHeader: React.FC<EmployeeHeaderProps> = ({
   onExitPreview,
   isOwnerPreviewing = false,
 }) => {
-  const { currentUser, logout } = useStore();
+  const {
+    currentUser,
+    logout,
+    logoutAllDevices,
+    isLoggingOut,
+    isBackendConnected,
+    isGoogleSheetsConnected,
+    persistentWritesEnabled,
+    storageInitStatus,
+    isBrowserOffline,
+  } = useStore();
 
   const roleLabel = (role: string = '') => {
     switch (role.toUpperCase()) {
@@ -42,6 +52,13 @@ export const EmployeeHeader: React.FC<EmployeeHeaderProps> = ({
     month: 'short',
     year: 'numeric',
   });
+
+  const isInitializing =
+    isBackendConnected &&
+    !isGoogleSheetsConnected &&
+    (storageInitStatus === 'initializing' || storageInitStatus === 'not_started');
+  const isStorageLocked =
+    isBrowserOffline || !isBackendConnected || !isGoogleSheetsConnected || !persistentWritesEnabled;
 
   return (
     <header className="bg-slate-900 border-b border-slate-800 text-white sticky top-0 z-40 select-none shadow-sm">
@@ -76,8 +93,29 @@ export const EmployeeHeader: React.FC<EmployeeHeaderProps> = ({
           </div>
         </div>
 
-        {/* Right: Date, Profile Badge, Actions */}
-        <div className="flex items-center gap-3">
+        {/* Right: Storage Status, Date, Profile Badge, Sign-Out Actions */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          {isStorageLocked && (
+            <span
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                isBrowserOffline
+                  ? 'bg-slate-800 text-slate-200 border-slate-600'
+                  : isInitializing
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                  : 'bg-red-500/20 text-red-200 border-red-400/40'
+              }`}
+            >
+              {isBrowserOffline ? <WifiOff size={12} /> : <Database size={12} />}
+              <span>
+                {isBrowserOffline
+                  ? 'Offline (Stale)'
+                  : isInitializing
+                  ? 'Connecting Sheets…'
+                  : 'Writes Locked'}
+              </span>
+            </span>
+          )}
+
           <div className="text-right hidden sm:block">
             <div className="text-xs font-semibold text-slate-200">
               {currentUser?.full_name || 'Team Member'}
@@ -103,12 +141,26 @@ export const EmployeeHeader: React.FC<EmployeeHeaderProps> = ({
           )}
 
           <button
-            onClick={() => logout()}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer"
-            title="Log out of employee portal"
+            type="button"
+            disabled={isLoggingOut}
+            onClick={() => void logout()}
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+            title="Sign out on this device"
           >
             <LogOut size={16} />
             <span className="hidden md:inline">Sign Out</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isLoggingOut}
+            data-testid="employee-logout-all-btn"
+            onClick={() => void logoutAllDevices()}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-red-300 hover:text-white hover:bg-red-900/60 border border-red-500/30 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            title="Log out from all devices"
+          >
+            <ShieldOff size={14} />
+            <span className="hidden lg:inline">All Devices</span>
           </button>
         </div>
       </div>

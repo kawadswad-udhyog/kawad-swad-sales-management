@@ -180,18 +180,169 @@ export function setApiBaseUrl(url: string): void {
 
 export function getAuthToken(): string {
   if (typeof window !== 'undefined') {
-    return localStorage.getItem(STORAGE_TOKEN_KEY) || '';
+    try {
+      // Purge any legacy persistent token from localStorage so browser reopen requires fresh login.
+      if (window.localStorage && window.localStorage.getItem(STORAGE_TOKEN_KEY)) {
+        window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+      }
+    } catch {
+      // Ignore storage access restriction
+    }
+    try {
+      return window.sessionStorage?.getItem(STORAGE_TOKEN_KEY) || '';
+    } catch {
+      return '';
+    }
   }
   return '';
 }
 
 export function setAuthToken(token: string): void {
   if (typeof window !== 'undefined') {
-    if (token) {
-      localStorage.setItem(STORAGE_TOKEN_KEY, token);
-    } else {
-      localStorage.removeItem(STORAGE_TOKEN_KEY);
+    try {
+      if (window.localStorage) {
+        window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+      }
+    } catch {
+      // Ignore storage access restriction
     }
+    try {
+      if (token) {
+        window.sessionStorage?.setItem(STORAGE_TOKEN_KEY, token);
+      } else {
+        window.sessionStorage?.removeItem(STORAGE_TOKEN_KEY);
+      }
+    } catch {
+      // Ignore storage access restriction
+    }
+  }
+}
+
+export interface LogoutRequestResult {
+  ok: boolean;
+  persisted: boolean;
+  warning?: string;
+  message?: string;
+  status?: number;
+}
+
+function handleUnauthorized401(path: string, token: string): boolean {
+  const isLoginEndpoint = path.includes('/login');
+  const isLogoutEndpoint = path.includes('/logout');
+  const isBootstrapEndpoint =
+    path.includes('/bootstrap-owner') || path.includes('/bootstrap-status');
+  if (isLoginEndpoint || isBootstrapEndpoint) {
+    return false;
+  }
+  const isLocalToken = Boolean(token && token.startsWith('ks-local-jwt-'));
+  if (!isLocalToken) {
+    setAuthToken('');
+    if (!isLogoutEndpoint && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('ks_auth_expired'));
+    }
+  }
+  return true;
+}
+
+/**
+ * Sends authenticated single-device or all-device logout with `keepalive: true`
+ * and bounded timeout so server-side revocation survives tab navigation/close
+ * and surfaces degraded persistence honestly.
+ */
+export async function logoutSessionRequest(
+  token: string,
+  options?: { allDevices?: boolean; timeoutMs?: number }
+): Promise<LogoutRequestResult> {
+  if (!token || token.startsWith('ks-local-jwt-')) {
+    return { ok: true, persisted: true, message: 'Signed out locally.' };
+  }
+  const allDevices = Boolean(options?.allDevices);
+  const timeoutMs = options?.timeoutMs ?? 5000;
+  const primaryPath = allDevices ? '/api/auth/logout-all' : '/api/auth/logout';
+  const fallbackPath = allDevices ? '/auth/logout-all' : '/auth/logout';
+  const baseUrl = getApiBaseUrl();
+
+  const attempt = async (path: string): Promise<Response> => {
+    const { targetUrl } = constructApiUrl(baseUrl, path);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(targetUrl, {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    let res = await attempt(primaryPath);
+    if (res.status === 404) {
+      res = await attempt(fallbackPath);
+    }
+    let body: Record<string, unknown> | null = null;
+    try {
+      body = (await res.json()) as Record<string, unknown>;
+    } catch {
+      body = null;
+    }
+
+    if (res.status === 401) {
+      return {
+        ok: true,
+        persisted: true,
+        status: 401,
+        message: 'Session was already expired or revoked on the server.',
+      };
+    }
+    if (!res.ok) {
+      const detail =
+        (typeof body?.detail === 'string' && body.detail) ||
+        (typeof body?.message === 'string' && body.message) ||
+        `Server returned HTTP ${res.status} while revoking session.`;
+      return {
+        ok: false,
+        persisted: false,
+        status: res.status,
+        warning: `Local session cleared, but server-side session revocation could not be confirmed (${detail}).`,
+        message: detail,
+      };
+    }
+
+    const persisted = body?.persisted !== false;
+    const warning =
+      typeof body?.warning === 'string' && body.warning.trim()
+        ? body.warning.trim()
+        : !persisted
+        ? 'Session was cleared on this device, but persistent server-side revocation could not be confirmed.'
+        : undefined;
+    const message =
+      typeof body?.message === 'string' && body.message.trim()
+        ? body.message.trim()
+        : allDevices
+        ? 'Signed out from all devices.'
+        : 'Signed out successfully.';
+    return {
+      ok: true,
+      persisted,
+      warning,
+      message,
+      status: res.status,
+    };
+  } catch (err: unknown) {
+    const detail = err instanceof Error && err.message ? err.message : 'network timeout';
+    return {
+      ok: false,
+      persisted: false,
+      warning: `Local session cleared, but server-side session revocation could not be confirmed (${detail}).`,
+      message: detail,
+    };
   }
 }
 
@@ -528,6 +679,10 @@ export async function apiFetch(path: string, options: ApiRequestOptions = {}): P
       throw err;
     }
     clearTimeout(timeoutId);
+
+    if (res.status === 401) {
+      handleUnauthorized401(path, token);
+    }
 
     if (res.status === 504) {
       let msg = UNKNOWN_OUTCOME_STANDARD_MSG;
@@ -1377,18 +1532,7 @@ export async function apiRequest<T = unknown>(path: string, options: ApiRequestO
     const endTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const durationMs = Math.round(endTime - startTime);
 
-    const isLoginEndpoint = path.includes('/login');
-    const isLogoutEndpoint = path.includes('/logout');
-    const isBootstrapEndpoint =
-      path.includes('/bootstrap-owner') || path.includes('/bootstrap-status');
-    if (res.status === 401 && !isLoginEndpoint && !isBootstrapEndpoint) {
-      const isLocalToken = Boolean(token && token.startsWith('ks-local-jwt-'));
-      if (!isLocalToken) {
-        setAuthToken('');
-        if (!isLogoutEndpoint) {
-          window.dispatchEvent(new CustomEvent('ks_auth_expired'));
-        }
-      }
+    if (res.status === 401 && handleUnauthorized401(path, token)) {
       pushDebugLog({
         id: `log-${Date.now()}`,
         timestamp: new Date().toLocaleTimeString(),
@@ -1489,7 +1633,7 @@ export async function apiRequest<T = unknown>(path: string, options: ApiRequestO
 
       if (!errorMsg) {
         if (res.status === 401) {
-          errorMsg = isLoginEndpoint
+          errorMsg = path.includes('/login')
             ? 'Invalid username or password. Please verify credentials.'
             : 'Session expired or unauthorized. Please sign in again.';
         } else if (res.status === 403) {

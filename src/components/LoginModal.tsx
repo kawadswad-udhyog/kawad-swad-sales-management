@@ -35,6 +35,8 @@ export const LoginModal: React.FC = () => {
     bootstrapStatus,
     refreshBootstrapStatus,
     bootstrapOwnerAccount,
+    sessionNotice,
+    clearSessionNotice,
   } = useStore();
 
   const [mode, setMode] = useState<'login' | 'bootstrap'>('login');
@@ -522,6 +524,48 @@ export const LoginModal: React.FC = () => {
                 <code className="font-mono font-semibold">SALES_OWNER_BOOTSTRAP_EXPIRES_AT</code> on the development server, or run{' '}
                 <code className="font-mono font-semibold">backend/scripts/initialize_first_owner.py</code>.
               </p>
+            </div>
+          )}
+
+          {/* Session Notice (inactivity logout, 2-hour expiry, multi-tab sign-out, or unconfirmed revocation warning) */}
+          {sessionNotice && (
+            <div
+              role="alert"
+              data-testid="session-notice-banner"
+              className={`mb-5 p-3.5 rounded-xl border text-xs space-y-1 ${
+                sessionNotice.type === 'warning'
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-slate-100 border-slate-300 text-slate-800'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle
+                    size={15}
+                    className={
+                      sessionNotice.type === 'warning'
+                        ? 'text-amber-700 shrink-0 mt-0.5'
+                        : 'text-slate-600 shrink-0 mt-0.5'
+                    }
+                  />
+                  <div>
+                    <div className="font-bold">
+                      {sessionNotice.type === 'warning'
+                        ? 'Session Revocation Warning'
+                        : 'Session Ended'}
+                    </div>
+                    <p className="m-0 mt-0.5 leading-relaxed font-medium">{sessionNotice.message}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearSessionNotice}
+                  className="text-[11px] font-semibold opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                  aria-label="Dismiss session notice"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
 

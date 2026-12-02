@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useStore } from '../../context/StoreContext';
 import { apiFetch, createSubmissionNonce, isUnknownOutcomeError } from '../../services/api';
 import { AttendanceItem } from '../types';
+import { StorageWriteLockNotice } from '../../components/common/StorageWriteLockNotice';
 import {
   Clock,
   CheckCircle2,
@@ -12,7 +13,8 @@ import {
 } from 'lucide-react';
 
 export const MyAttendanceView: React.FC = () => {
-  const { currentUser } = useStore();
+  const { currentUser, persistentWritesEnabled, isGoogleSheetsConnected, storageInitStatus } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
   const [attendances, setAttendances] = useState<AttendanceItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [clockLoading, setClockLoading] = useState(false);
@@ -47,7 +49,7 @@ export const MyAttendanceView: React.FC = () => {
   const todayRecord = attendances.find((a) => a.attendance_date === todayStr);
 
   const handleCheckIn = async () => {
-    if (clockLoading) return;
+    if (clockLoading || isStorageWriteLocked) return;
     const activeNonce = checkInNonce || createSubmissionNonce('ATT-IN');
     if (!checkInNonce) setCheckInNonce(activeNonce);
     setClockLoading(true);
@@ -85,7 +87,7 @@ export const MyAttendanceView: React.FC = () => {
   };
 
   const handleCheckOut = async () => {
-    if (clockLoading) return;
+    if (clockLoading || isStorageWriteLocked) return;
     const activeNonce = checkOutNonce || createSubmissionNonce('ATT-OUT');
     if (!checkOutNonce) setCheckOutNonce(activeNonce);
     setClockLoading(true);
@@ -145,6 +147,8 @@ export const MyAttendanceView: React.FC = () => {
         </div>
       </div>
 
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} />}
+
       {/* Clock-in Hero Card */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6">
         <div className="max-w-xl mx-auto text-center space-y-4">
@@ -180,8 +184,8 @@ export const MyAttendanceView: React.FC = () => {
               />
               <button
                 onClick={handleCheckIn}
-                disabled={clockLoading}
-                className="w-full sm:w-auto px-8 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm transition-all cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                disabled={clockLoading || isStorageWriteLocked}
+                className="w-full sm:w-auto px-8 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
               >
                 <CheckCircle2 size={16} />
                 <span>{clockLoading ? 'Clocking in…' : 'Punch In for Today'}</span>
@@ -198,8 +202,8 @@ export const MyAttendanceView: React.FC = () => {
               />
               <button
                 onClick={handleCheckOut}
-                disabled={clockLoading}
-                className="w-full sm:w-auto px-8 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-sm transition-all cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                disabled={clockLoading || isStorageWriteLocked}
+                className="w-full sm:w-auto px-8 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow-sm transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
               >
                 <Coffee size={16} />
                 <span>{clockLoading ? 'Clocking out…' : 'Clock Out for the Day'}</span>
