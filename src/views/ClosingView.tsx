@@ -11,6 +11,7 @@ import {
   UNKNOWN_OUTCOME_STANDARD_MSG,
 } from '../services/api';
 import { UnknownOutcomeBanner } from '../components/common/UnknownOutcomeBanner';
+import { StorageWriteLockNotice } from '../components/common/StorageWriteLockNotice';
 import {
   useUnknownOutcomeGuard,
   shouldBlockDraftNonceReset,
@@ -46,7 +47,12 @@ export const ClosingView: React.FC = () => {
     getTodayClosingMetrics,
     submitDailyClosing,
     reviewDailyClosing,
+    persistentWritesEnabled,
+    isGoogleSheetsConnected,
+    storageInitStatus,
   } = useStore();
+
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
 
   const userRole = String(currentUser?.role || '').toUpperCase();
   const isManager = ['OWNER', 'OWNER_ADMIN', 'ADMIN', 'PA', 'PERSONAL_ASSISTANT', 'ACCOUNTS'].includes(userRole);
@@ -77,6 +83,7 @@ export const ClosingView: React.FC = () => {
     fingerprintMismatchError,
     verifyPayloadMatchesLock,
   } = useUnknownOutcomeGuard('closing_view');
+  const isWriteDisabled = isOutcomeLocked || isStorageWriteLocked;
   const [unknownActionType, setUnknownActionType] = useState<'submit' | 'review'>('submit');
 
   useEffect(() => {
@@ -95,6 +102,13 @@ export const ClosingView: React.FC = () => {
 
   const executeSubmitClosing = async (allowSameNonceRecoveryRetry = false) => {
     if (isSubmitting) return;
+    if (isStorageWriteLocked) {
+      setNotice({
+        msg: 'Persistent Storage Locked: Cannot submit daily closing while Google Sheets is disconnected or initializing.',
+        error: true,
+      });
+      return;
+    }
     if (isOutcomeLocked && !allowSameNonceRecoveryRetry) {
       setNotice({
         msg: UNKNOWN_OUTCOME_STANDARD_MSG,
@@ -182,6 +196,13 @@ export const ClosingView: React.FC = () => {
 
   const handleConfirmReview = async (allowSameNonceRecoveryRetry = false) => {
     if (!reviewingClosing || reviewSubmitting) return;
+    if (isStorageWriteLocked) {
+      setNotice({
+        msg: 'Persistent Storage Locked: Cannot review daily closing while Google Sheets is disconnected or initializing.',
+        error: true,
+      });
+      return;
+    }
     if (isOutcomeLocked && !allowSameNonceRecoveryRetry) {
       setNotice({
         msg: UNKNOWN_OUTCOME_STANDARD_MSG,
@@ -272,6 +293,8 @@ export const ClosingView: React.FC = () => {
         subtitle="End-of-day cash handover: Morning cash + Money received - Daily expenses = Cash to submit"
         icon={<Lock size={22} />}
       />
+
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} />}
 
       <UnknownOutcomeBanner
         outcome={unknownOutcome}
@@ -368,9 +391,9 @@ export const ClosingView: React.FC = () => {
 
         <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-5">
           <fieldset
-            disabled={isOutcomeLocked}
-            data-tx-form-locked={isOutcomeLocked ? 'true' : 'false'}
-            style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: isOutcomeLocked ? 0.72 : 1 }}
+            disabled={isWriteDisabled}
+            data-tx-form-locked={isWriteDisabled ? 'true' : 'false'}
+            style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: isWriteDisabled ? 0.72 : 1 }}
             className="space-y-5"
           >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -381,7 +404,7 @@ export const ClosingView: React.FC = () => {
             >
               <MoneyInput
                 value={openingCash}
-                disabled={isOutcomeLocked}
+                disabled={isWriteDisabled}
                 onChange={(val) => {
                   if (shouldBlockDraftNonceReset(unknownOutcome)) return;
                   setSubmissionNonce(null);
@@ -399,7 +422,7 @@ export const ClosingView: React.FC = () => {
             >
               <MoneyInput
                 value={physicalCashReturned}
-                disabled={isOutcomeLocked}
+                disabled={isWriteDisabled}
                 onChange={(val) => {
                   if (shouldBlockDraftNonceReset(unknownOutcome)) return;
                   setSubmissionNonce(null);
@@ -452,7 +475,7 @@ export const ClosingView: React.FC = () => {
           >
             <TextInput
               maxLength={500}
-              disabled={isOutcomeLocked}
+              disabled={isWriteDisabled}
               placeholder="e.g. 500x3, 200x5, 100x10. Shortage due to credit approved for shopkeeper..."
               value={notes}
               onChange={(e) => {
@@ -473,14 +496,16 @@ export const ClosingView: React.FC = () => {
             )}
             <SaveButton
               label={
-                isOutcomeLocked
+                isStorageWriteLocked
+                  ? 'Storage Locked'
+                  : isOutcomeLocked
                   ? 'Locked — Check Status Above'
                   : submissionNonce
                   ? 'Retry Cash Closing (Same Nonce)'
                   : 'Submit Daily Cash Closing'
               }
               isLoading={isSubmitting}
-              disabled={isOutcomeLocked}
+              disabled={isWriteDisabled}
               icon={<Coins size={14} />}
             />
           </div>
@@ -554,9 +579,9 @@ export const ClosingView: React.FC = () => {
                           <div className="flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              disabled={isOutcomeLocked}
+                              disabled={isWriteDisabled}
                               onClick={() => {
-                                if (isOutcomeLocked) return;
+                                if (isWriteDisabled) return;
                                 setReviewingClosing({ closing: c, decision: 'CONFIRMED' });
                               }}
                               className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 rounded-md transition-colors cursor-pointer"
@@ -565,9 +590,9 @@ export const ClosingView: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              disabled={isOutcomeLocked}
+                              disabled={isWriteDisabled}
                               onClick={() => {
-                                if (isOutcomeLocked) return;
+                                if (isWriteDisabled) return;
                                 setReviewingClosing({ closing: c, decision: 'CORRECTION_REQUIRED' });
                               }}
                               className="px-2.5 py-1 text-xs font-semibold bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-800 rounded-md transition-colors cursor-pointer"
@@ -623,14 +648,16 @@ export const ClosingView: React.FC = () => {
                 />
                 <SaveButton
                   label={
-                    isOutcomeLocked
+                    isStorageWriteLocked
+                      ? 'Storage Locked'
+                      : isOutcomeLocked
                       ? 'Locked — Check Status'
                       : reviewingClosing.decision === 'CONFIRMED'
                       ? 'Confirm Closing'
                       : 'Submit Correction'
                   }
                   isLoading={reviewSubmitting}
-                  disabled={isOutcomeLocked}
+                  disabled={isWriteDisabled}
                 />
               </FormActions>
             }

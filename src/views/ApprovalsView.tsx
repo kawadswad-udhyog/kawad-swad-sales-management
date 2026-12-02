@@ -63,6 +63,7 @@ export const ApprovalsView: React.FC = () => {
     decideApprovalRequest,
     isGoogleSheetsConnected,
     persistentWritesEnabled,
+    storageInitStatus,
     syncError,
     isBackendConnected,
     connectionError,
@@ -737,7 +738,7 @@ export const ApprovalsView: React.FC = () => {
                   fontWeight: 600,
                 }}
               >
-                Sheets: {isGoogleSheetsConnected ? 'CONNECTED' : 'IN-MEMORY FALLBACK'}
+                Sheets: {isGoogleSheetsConnected ? 'CONNECTED' : storageInitStatus === 'initializing' ? 'CONNECTING' : 'DISCONNECTED (LOCKED)'}
               </span>
 
               {/* Operator Role */}
@@ -1154,13 +1155,19 @@ export const ApprovalsView: React.FC = () => {
                     <div>
                       <strong>Connection Status:</strong>{' '}
                       <span style={{ color: isGoogleSheetsConnected ? '#16a34a' : '#d97706', fontWeight: 600 }}>
-                        {isGoogleSheetsConnected ? 'Connected to configured spreadsheet' : 'In-memory test mode'}
+                        {isGoogleSheetsConnected
+                          ? 'Connected to configured spreadsheet'
+                          : storageInitStatus === 'initializing'
+                            ? 'Initializing Google Sheets connection…'
+                            : 'Disconnected — Persistent Storage Locked'}
                       </span>
                     </div>
                     <div>
                       <strong>Persistent Writes:</strong>{' '}
                       <span style={{ color: persistentWritesEnabled ? '#16a34a' : '#dc2626', fontWeight: 600 }}>
-                        {persistentWritesEnabled ? 'Enabled (Changes save to Sheets)' : 'Disabled / Read-Only Fallback'}
+                        {persistentWritesEnabled
+                          ? 'Enabled (Governed writes save to Google Sheets)'
+                          : 'Locked (Fail-Closed — Writes Disabled)'}
                       </span>
                     </div>
                     {connectionError && (

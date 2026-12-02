@@ -97,11 +97,10 @@ def create_approval_request(
     return ApprovalRequestModel(request_id=req_id, **record)
 
 
-@router.get("/requests", response_model=List[ApprovalRequestModel])
-async def list_approval_requests(current_user: dict = Depends(get_current_user)):
+def _list_approval_requests_impl(current_user: dict, *, fresh: bool = True) -> List[ApprovalRequestModel]:
     require_manager(current_user)
     user_id = str(current_user.get("user_id") or "")
-    records = db.get_records("ApprovalRequests", fresh=True)
+    records = db.get_records("ApprovalRequests", fresh=fresh)
 
     requests: List[ApprovalRequestModel] = []
     for r in records:
@@ -136,6 +135,11 @@ async def list_approval_requests(current_user: dict = Depends(get_current_user))
     # Sort latest first
     requests.sort(key=lambda x: x.requested_at, reverse=True)
     return requests
+
+
+@router.get("/requests", response_model=List[ApprovalRequestModel])
+async def list_approval_requests(current_user: dict = Depends(get_current_user)):
+    return _list_approval_requests_impl(current_user, fresh=True)
 
 
 def _build_approval_execution_payload(request_record: dict, initial_password: Optional[str] = None) -> Tuple[Dict[str, Any], Optional[str]]:

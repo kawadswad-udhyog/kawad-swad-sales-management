@@ -581,6 +581,11 @@ class DashboardMetrics(BaseModel):
     available_finished_packets: int = 0
     active_workers_count: int = 0
     workers_present_today: int = 0
+    total_bills_month: int = 0
+    general_ledger_status: str = "UNAVAILABLE"
+    general_ledger_is_balanced: Optional[bool] = None
+    general_ledger_entries_count: int = 0
+    general_ledger_difference: float = 0.0
     role: str = "OWNER"
     salesman_user_id: Optional[str] = None
 

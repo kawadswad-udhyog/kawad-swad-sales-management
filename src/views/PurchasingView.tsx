@@ -45,6 +45,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { resolveCanonical12Role } from '../utils/permissions';
 import { UnknownOutcomeBanner } from '../components/common/UnknownOutcomeBanner';
+import { StorageWriteLockNotice } from '../components/common/StorageWriteLockNotice';
 import { shouldBlockDraftNonceReset, useUnknownOutcomeGuard } from '../utils/unknownOutcomeLock';
 import type {
   Supplier,
@@ -89,7 +90,8 @@ type PurchasingTab = 'suppliers' | 'orders' | 'receipts' | 'bills' | 'payments' 
 const UNKNOWN_OUTCOME_MSG = UNKNOWN_OUTCOME_STANDARD_MSG;
 
 export const PurchasingView: React.FC = () => {
-  const { currentUser } = useStore();
+  const { currentUser, persistentWritesEnabled, isGoogleSheetsConnected, storageInitStatus } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
   const isAuditor = resolveCanonical12Role(currentUser?.role) === 'AUDITOR';
   const [activeTab, setActiveTab] = useState<PurchasingTab>('orders');
   const [isLoading, setIsLoading] = useState(false);
@@ -101,6 +103,7 @@ export const PurchasingView: React.FC = () => {
     lockWithUnknownOutcome,
     clearAfterVerifiedResolution,
   } = useUnknownOutcomeGuard('purchasing_view');
+  const isWriteDisabled = isOutcomeLocked || isStorageWriteLocked;
 
   // Summary Metrics
   const [summary, setSummary] = useState({
@@ -291,6 +294,10 @@ export const PurchasingView: React.FC = () => {
 
   const handleCreateSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || isSubmittingSupplier || isOutcomeLocked) return;
     const activeNonce = supplierNonce || createSubmissionNonce('PUR-SUP');
     if (!supplierNonce) setSupplierNonce(activeNonce);
@@ -324,6 +331,10 @@ export const PurchasingView: React.FC = () => {
 
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || isSubmittingOrder || isOutcomeLocked) return;
     const activeNonce = orderNonce || createSubmissionNonce('PUR-PO');
     if (!orderNonce) setOrderNonce(activeNonce);
@@ -347,6 +358,10 @@ export const PurchasingView: React.FC = () => {
 
   const handleCancelOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || !cancelOrderTarget || cancellingOrderId || isOutcomeLocked) return;
     const orderId = cancelOrderTarget.po_id;
     const reason = cancelOrderReason.trim();
@@ -383,6 +398,10 @@ export const PurchasingView: React.FC = () => {
 
   const handleCreateReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || isSubmittingReceipt || isOutcomeLocked) return;
     const activeNonce = receiptNonce || createSubmissionNonce('PUR-GRN');
     if (!receiptNonce) setReceiptNonce(activeNonce);
@@ -406,6 +425,10 @@ export const PurchasingView: React.FC = () => {
 
   const handleCreateBill = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || isSubmittingBill || isOutcomeLocked) return;
     const activeNonce = billNonce || createSubmissionNonce('PUR-BILL');
     if (!billNonce) setBillNonce(activeNonce);
@@ -428,6 +451,10 @@ export const PurchasingView: React.FC = () => {
   };
 
   const openPaymentModal = () => {
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || shouldBlockDraftNonceReset(unknownOutcome)) return;
     const idemp = createSubmissionNonce('SPAY');
     setNewPayment({
@@ -448,6 +475,10 @@ export const PurchasingView: React.FC = () => {
 
   const handleCreatePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || isSubmittingPayment || isOutcomeLocked) return;
     setError(null);
     if (newPayment.payment_mode !== 'CASH' && newPayment.reference_no.trim().length < 2) {
@@ -476,6 +507,10 @@ export const PurchasingView: React.FC = () => {
 
   const handleApplyAdvance = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || !applyAdvanceModal || isApplyingAdvance || isOutcomeLocked) return;
     setError(null);
     setIsApplyingAdvance(true);
@@ -504,6 +539,10 @@ export const PurchasingView: React.FC = () => {
 
   const handleCreateReturn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || isSubmittingReturn || isOutcomeLocked) return;
     const activeNonce = returnNonce || createSubmissionNonce('PUR-RET');
     if (!returnNonce) setReturnNonce(activeNonce);
@@ -549,8 +588,8 @@ export const PurchasingView: React.FC = () => {
           </button>
           {!isAuditor && activeTab === 'suppliers' && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowSupplierModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => { if (!isWriteDisabled) setShowSupplierModal(true); }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus size={14} /> New Supplier
@@ -558,8 +597,8 @@ export const PurchasingView: React.FC = () => {
           )}
           {!isAuditor && activeTab === 'orders' && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowOrderModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => { if (!isWriteDisabled) setShowOrderModal(true); }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus size={14} /> New Material Order
@@ -567,8 +606,8 @@ export const PurchasingView: React.FC = () => {
           )}
           {!isAuditor && activeTab === 'receipts' && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowReceiptModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => { if (!isWriteDisabled) setShowReceiptModal(true); }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus size={14} /> Material Received (GRN)
@@ -576,8 +615,8 @@ export const PurchasingView: React.FC = () => {
           )}
           {!isAuditor && activeTab === 'bills' && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowBillModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => { if (!isWriteDisabled) setShowBillModal(true); }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus size={14} /> Book Bill
@@ -585,7 +624,7 @@ export const PurchasingView: React.FC = () => {
           )}
           {!isAuditor && activeTab === 'payments' && (
             <button
-              disabled={isOutcomeLocked}
+              disabled={isWriteDisabled}
               onClick={openPaymentModal}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
@@ -594,8 +633,8 @@ export const PurchasingView: React.FC = () => {
           )}
           {!isAuditor && activeTab === 'returns' && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowReturnModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => { if (!isWriteDisabled) setShowReturnModal(true); }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-700 text-white hover:bg-amber-800 shadow-xs transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus size={14} /> Return to Supplier
@@ -605,6 +644,9 @@ export const PurchasingView: React.FC = () => {
       </div>
 
       {/* Notifications */}
+      {isStorageWriteLocked && (
+        <StorageWriteLockNotice storageInitStatus={storageInitStatus} />
+      )}
       <UnknownOutcomeBanner
         outcome={unknownOutcome}
         onConfirmedRecorded={() => {
@@ -769,12 +811,13 @@ export const PurchasingView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
+                              if (isWriteDisabled) return;
                               setCancelOrderTarget({ po_id: o.po_id, po_number: o.po_number });
                               setCancelOrderReason('');
                               setError(null);
                             }}
-                            disabled={Boolean(cancellingOrderId)}
-                            className="text-2xs font-semibold text-red-600 hover:text-red-800 hover:underline disabled:opacity-50"
+                            disabled={Boolean(cancellingOrderId) || isWriteDisabled}
+                            className="text-2xs font-semibold text-red-600 hover:text-red-800 hover:underline disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             {cancellingOrderId === o.po_id ? 'Cancelling...' : 'Cancel'}
                           </button>
@@ -969,9 +1012,9 @@ export const PurchasingView: React.FC = () => {
                         {!isAuditor && unalloc > 0.01 && suppOpenBills.length > 0 && (
                           <button
                             type="button"
-                            disabled={isOutcomeLocked}
+                            disabled={isWriteDisabled}
                             onClick={() => {
-                              if (isOutcomeLocked || shouldBlockDraftNonceReset(unknownOutcome)) return;
+                              if (isWriteDisabled || shouldBlockDraftNonceReset(unknownOutcome)) return;
                               const firstBill = suppOpenBills[0];
                               const billBal = Number(
                                 firstBill.balance_amount ?? Number(firstBill.total_amount || 0) - Number(firstBill.paid_amount || 0)
@@ -1117,7 +1160,7 @@ export const PurchasingView: React.FC = () => {
             actions={
               <FormActions>
                 <CancelButton onClick={() => { setShowSupplierModal(false); setSupplierNonce(''); }} />
-                <SaveButton label="Save Supplier" icon={<Building2 size={15} />} isLoading={isSubmittingSupplier} />
+                <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Save Supplier'} icon={<Building2 size={15} />} isLoading={isSubmittingSupplier} disabled={isWriteDisabled} />
               </FormActions>
             }
           >
@@ -1227,7 +1270,7 @@ export const PurchasingView: React.FC = () => {
               actions={
                 <FormActions>
                   <CancelButton onClick={() => { setShowOrderModal(false); setOrderNonce(''); }} />
-                  <SaveButton label="Issue Purchase Order" icon={<Truck size={15} />} isLoading={isSubmittingOrder} />
+                  <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Issue Purchase Order'} icon={<Truck size={15} />} isLoading={isSubmittingOrder} disabled={isWriteDisabled} />
                 </FormActions>
               }
             >
@@ -1500,7 +1543,7 @@ export const PurchasingView: React.FC = () => {
               actions={
                 <FormActions>
                   <CancelButton onClick={() => { setShowReceiptModal(false); setReceiptNonce(''); }} />
-                  <SaveButton label="Confirm Inward GRN" icon={<PackageCheck size={15} />} isLoading={isSubmittingReceipt} />
+                  <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Confirm Inward GRN'} icon={<PackageCheck size={15} />} isLoading={isSubmittingReceipt} disabled={isWriteDisabled} />
                 </FormActions>
               }
             >
@@ -1718,7 +1761,7 @@ export const PurchasingView: React.FC = () => {
             actions={
               <FormActions>
                 <CancelButton onClick={() => { setShowBillModal(false); setBillNonce(''); }} />
-                <SaveButton label="Book Supplier Bill" icon={<Receipt size={15} />} isLoading={isSubmittingBill} />
+                <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Book Supplier Bill'} icon={<Receipt size={15} />} isLoading={isSubmittingBill} disabled={isWriteDisabled} />
               </FormActions>
             }
           >
@@ -1892,9 +1935,10 @@ export const PurchasingView: React.FC = () => {
                 <FormActions>
                   <CancelButton onClick={() => setShowPaymentModal(false)} />
                   <SaveButton
-                    label={isSubmittingPayment ? 'Posting Payment...' : 'Disburse & Post Payment'}
+                    label={isStorageWriteLocked ? 'Storage Locked' : isSubmittingPayment ? 'Posting Payment...' : 'Disburse & Post Payment'}
                     icon={<CreditCard size={15} />}
                     isLoading={isSubmittingPayment}
+                    disabled={isWriteDisabled}
                   />
                 </FormActions>
               }
@@ -2061,9 +2105,10 @@ export const PurchasingView: React.FC = () => {
                 <FormActions>
                   <CancelButton onClick={() => setApplyAdvanceModal(null)} />
                   <SaveButton
-                    label={isApplyingAdvance ? 'Applying...' : 'Reconcile Against Bill'}
+                    label={isStorageWriteLocked ? 'Storage Locked' : isApplyingAdvance ? 'Applying...' : 'Reconcile Against Bill'}
                     icon={<CheckCircle size={15} />}
                     isLoading={isApplyingAdvance}
+                    disabled={isWriteDisabled}
                   />
                 </FormActions>
               }
@@ -2135,7 +2180,7 @@ export const PurchasingView: React.FC = () => {
               actions={
                 <FormActions>
                   <CancelButton onClick={() => { setShowReturnModal(false); setReturnNonce(''); }} />
-                  <SaveButton label="Issue Debit Note & Return" icon={<ArrowRightLeft size={15} />} variant="danger" isLoading={isSubmittingReturn} />
+                  <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Issue Debit Note & Return'} icon={<ArrowRightLeft size={15} />} variant="danger" isLoading={isSubmittingReturn} disabled={isWriteDisabled} />
                 </FormActions>
               }
             >
@@ -2282,10 +2327,10 @@ export const PurchasingView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={Boolean(cancellingOrderId) || !cancelOrderReason.trim()}
-                  className="px-4 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer disabled:opacity-50"
+                  disabled={Boolean(cancellingOrderId) || !cancelOrderReason.trim() || isWriteDisabled}
+                  className="px-4 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {cancellingOrderId === cancelOrderTarget.po_id ? 'Cancelling...' : 'Confirm Cancellation'}
+                  {isStorageWriteLocked ? 'Storage Locked' : cancellingOrderId === cancelOrderTarget.po_id ? 'Cancelling...' : 'Confirm Cancellation'}
                 </button>
               </div>
             </form>

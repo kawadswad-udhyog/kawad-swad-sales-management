@@ -340,6 +340,171 @@ export function createBoundedHealthPoller(options: BoundedHealthPollerOptions): 
   };
 }
 
+export type WorkspaceLoadState = 'idle' | 'loading' | 'loaded' | 'partial' | 'failed';
+
+export interface WorkspacePayload {
+  products: Product[] | null;
+  customers: Customer[] | null;
+  sales: Sale[] | null;
+  payments: Payment[] | null;
+  stock: {
+    company_stock: CompanyStockItem[];
+    salesman_stock: SalesmanStockItem[];
+  } | null;
+  stock_transactions: StockTransaction[] | null;
+  expenses: Expense[] | null;
+  visits: ShopVisit[] | null;
+  closings: DailyClosing[] | null;
+  salary: SalaryIncentive[] | null;
+  dashboard: DashboardMetrics | null;
+  users: User[] | null;
+  stock_discrepancies?: any[] | null;
+  audit_logs?: AuditLog[] | null;
+  approval_requests?: ApprovalRequest[] | null;
+  _sync_errors?: Array<{ resource: string; message: string }>;
+  _failed_resources?: string[];
+}
+
+export interface WorkspaceHydrationOutcome {
+  state: Exclude<WorkspaceLoadState, 'idle' | 'loading'>;
+  failedResources: string[];
+  syncError: string | null;
+}
+
+export interface WorkspaceHydratorOptions {
+  fetchWorkspace: () => Promise<WorkspacePayload>;
+  onLoading?: () => void;
+  onSuccess: (payload: WorkspacePayload, outcome: WorkspaceHydrationOutcome) => void;
+  onFailure: (outcome: WorkspaceHydrationOutcome, error: unknown) => void;
+}
+
+export interface WorkspaceHydrator {
+  load: (reason?: 'initial' | 'retry' | 'recovery') => Promise<WorkspaceHydrationOutcome>;
+  onReadinessChange: (params: {
+    authenticated: boolean;
+    sheetsConnected: boolean;
+    storageInitStatus: StorageInitStatus;
+  }) => Promise<WorkspaceHydrationOutcome | null>;
+  reset: () => void;
+  getState: () => WorkspaceLoadState;
+  getFailedResources: () => string[];
+  isInFlight: () => boolean;
+}
+
+export function createWorkspaceHydrator(options: WorkspaceHydratorOptions): WorkspaceHydrator {
+  let state: WorkspaceLoadState = 'idle';
+  let failedResources: string[] = [];
+  let inFlight: Promise<WorkspaceHydrationOutcome> | null = null;
+  let prevSheetsConnected = false;
+  let recoveryTriggeredForOutage = false;
+
+  const load = (
+    _reason: 'initial' | 'retry' | 'recovery' = 'initial'
+  ): Promise<WorkspaceHydrationOutcome> => {
+    if (inFlight) {
+      return inFlight;
+    }
+
+    state = 'loading';
+    options.onLoading?.();
+
+    const runPromise = (async (): Promise<WorkspaceHydrationOutcome> => {
+      try {
+        const payload = await options.fetchWorkspace();
+        const syncErrors = Array.isArray(payload?._sync_errors) ? payload._sync_errors : [];
+        const failedSet = new Set<string>(
+          (Array.isArray(payload?._failed_resources) ? payload._failed_resources : []).concat(
+            syncErrors.map((item) => item.resource)
+          )
+        );
+        const failedList = Array.from(failedSet);
+        const isPartial = failedList.length > 0;
+        const details = syncErrors
+          .map((item) => `${item.resource}: ${item.message}`)
+          .join('; ');
+        const syncError = isPartial
+          ? `Partial data sync. Some records could not be retrieved from storage.${details ? ` ${details}` : ''}`
+          : null;
+
+        state = isPartial ? 'partial' : 'loaded';
+        failedResources = failedList;
+        const outcome: WorkspaceHydrationOutcome = {
+          state: isPartial ? 'partial' : 'loaded',
+          failedResources: failedList,
+          syncError,
+        };
+        options.onSuccess(payload, outcome);
+        return outcome;
+      } catch (err: unknown) {
+        const detail = err instanceof Error && err.message ? err.message : 'Unexpected backend error';
+        const syncError = `Unable to load workspace data from backend storage (${detail}). Dashboard figures may be unavailable until sync succeeds.`;
+        state = 'failed';
+        failedResources = ['*'];
+        const outcome: WorkspaceHydrationOutcome = {
+          state: 'failed',
+          failedResources: ['*'],
+          syncError,
+        };
+        options.onFailure(outcome, err);
+        return outcome;
+      }
+    })();
+
+    inFlight = runPromise;
+    runPromise.finally(() => {
+      if (inFlight === runPromise) {
+        inFlight = null;
+      }
+    });
+    return runPromise;
+  };
+
+  const onReadinessChange = (params: {
+    authenticated: boolean;
+    sheetsConnected: boolean;
+    storageInitStatus: StorageInitStatus;
+  }): Promise<WorkspaceHydrationOutcome | null> => {
+    if (!params.sheetsConnected) {
+      prevSheetsConnected = false;
+      recoveryTriggeredForOutage = false;
+      return Promise.resolve(null);
+    }
+
+    const becameReady = !prevSheetsConnected;
+    prevSheetsConnected = true;
+
+    if (
+      params.authenticated &&
+      becameReady &&
+      params.storageInitStatus === 'connected' &&
+      state !== 'loaded' &&
+      !recoveryTriggeredForOutage
+    ) {
+      recoveryTriggeredForOutage = true;
+      return load('recovery');
+    }
+
+    return Promise.resolve(null);
+  };
+
+  const reset = () => {
+    state = 'idle';
+    failedResources = [];
+    inFlight = null;
+    prevSheetsConnected = false;
+    recoveryTriggeredForOutage = false;
+  };
+
+  return {
+    load,
+    onReadinessChange,
+    reset,
+    getState: () => state,
+    getFailedResources: () => [...failedResources],
+    isInFlight: () => inFlight !== null,
+  };
+}
+
 export interface CompanyStockItem {
   product_id: string;
   sku: string;
@@ -396,6 +561,11 @@ export interface DashboardMetrics {
   active_workers_count?: number;
   workers_present_today?: number;
   zero_stock_items_count?: number;
+  total_bills_month?: number;
+  general_ledger_status?: 'BALANCED' | 'OUT_OF_BALANCE' | 'NO_ENTRIES' | 'UNAVAILABLE' | string;
+  general_ledger_is_balanced?: boolean | null;
+  general_ledger_entries_count?: number;
+  general_ledger_difference?: number;
   role?: string;
   salesman_user_id?: string | null;
 }
@@ -530,12 +700,15 @@ export interface StoreContextType {
   dashboardMetrics: DashboardMetrics | null;
   auditLogs: AuditLog[];
   syncError: string | null;
+  workspaceLoadState: WorkspaceLoadState;
+  workspaceFailedResources: string[];
   storageStatus: StorageStatus;
   storageInitStatus: StorageInitStatus;
   capabilities: ErpCapabilitiesPayload | null;
   refreshCapabilities: () => Promise<void>;
   clearSyncError: () => void;
   refreshData: () => Promise<void>;
+  retryWorkspaceLoad: () => Promise<void>;
   isRefreshing: boolean;
   isGoogleSheetsConnected: boolean;
   persistentWritesEnabled: boolean;
@@ -597,6 +770,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMetrics | null>(null);
   const [stockDiscrepancies, setStockDiscrepancies] = useState<any[]>([]);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [workspaceLoadState, setWorkspaceLoadState] = useState<WorkspaceLoadState>('idle');
+  const [workspaceFailedResources, setWorkspaceFailedResources] = useState<string[]>([]);
   const [storageStatus, setStorageStatus] = useState<StorageStatus>('UNKNOWN');
   const [storageInitStatus, setStorageInitStatus] = useState<StorageInitStatus>('not_started');
   const [capabilities, setCapabilities] = useState<ErpCapabilitiesPayload | null>(null);
@@ -621,6 +796,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     storageStatus,
   };
 
+  const isAuthenticatedRef = useRef<boolean>(false);
+  isAuthenticatedRef.current = Boolean(currentUser);
+
+  const workspaceHydratorRef = useRef<WorkspaceHydrator | null>(null);
+
   const healthPollerRef = useRef<BoundedHealthPoller | null>(null);
   if (!healthPollerRef.current) {
     healthPollerRef.current = createBoundedHealthPoller({
@@ -639,6 +819,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             ? 'PARTIAL_SYNC'
             : summary.storageStatus
         );
+        const token = getAuthToken();
+        const hasAuthSession = Boolean(isAuthenticatedRef.current || (token && !token.startsWith('ks-local-jwt-')));
+        void workspaceHydratorRef.current?.onReadinessChange({
+          authenticated: hasAuthSession,
+          sheetsConnected: summary.sheetsConnected,
+          storageInitStatus: summary.storageInitStatus,
+        });
       },
     });
   }
@@ -652,6 +839,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const clearSyncError = () => setSyncError(null);
 
   const clearBusinessState = useCallback(() => {
+    workspaceHydratorRef.current?.reset();
+    setWorkspaceLoadState('idle');
+    setWorkspaceFailedResources([]);
+    setSyncError(null);
     setProducts([]);
     setCustomers([]);
     setSales([]);
@@ -1023,127 +1214,115 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     ]).finally(() => setIsRefreshing(false));
   };
 
-  // Load all live records from FastAPI backend
-  const loadInitialData = useCallback(async (role?: string) => {
+  if (!workspaceHydratorRef.current) {
+    workspaceHydratorRef.current = createWorkspaceHydrator({
+      fetchWorkspace: () => apiRequest<WorkspacePayload>('/api/workspace', { silent: true }),
+      onLoading: () => {
+        setWorkspaceLoadState('loading');
+      },
+      onSuccess: (workspace, outcome) => {
+        const failedResources = new Set(outcome.failedResources);
+        setWorkspaceLoadState(outcome.state);
+        setWorkspaceFailedResources(outcome.failedResources);
+
+        if (outcome.state === 'partial') {
+          setStorageStatus('PARTIAL_SYNC');
+          setSyncError(outcome.syncError);
+        } else {
+          setSyncError(null);
+          setStorageStatus((prev) => (prev === 'PARTIAL_SYNC' ? 'ONLINE' : prev));
+        }
+
+        // Safeguard against replacing verified tables with empty arrays on read failures:
+        if (!failedResources.has('products') && workspace.products !== null && workspace.products !== undefined) {
+          const cleanProds = (workspace.products || []).map((p) => ({
+            ...p,
+            active: typeof p.active === 'string' ? (p.active as string).toLowerCase() === 'true' : Boolean(p.active),
+            retail_pack_only: typeof p.retail_pack_only === 'string' ? (p.retail_pack_only as string).toLowerCase() === 'true' : Boolean(p.retail_pack_only),
+          }));
+          setProducts(cleanProds);
+        }
+
+        if (!failedResources.has('customers') && workspace.customers !== null && workspace.customers !== undefined) {
+          setCustomers(workspace.customers);
+        }
+
+        if (!failedResources.has('sales') && workspace.sales !== null && workspace.sales !== undefined) {
+          const salesData = (workspace.sales || []).map((sale) => ({
+            ...sale,
+            lines: sale.lines && sale.lines.length ? sale.lines : sale.items || [],
+          }));
+          setSales(salesData);
+          setSaleItems(salesData.flatMap((sale) => sale.lines || []));
+        }
+
+        if (!failedResources.has('payments') && workspace.payments !== null && workspace.payments !== undefined) {
+          setPayments(workspace.payments);
+        }
+
+        if (!failedResources.has('stock') && workspace.stock !== null && workspace.stock !== undefined) {
+          setCompanyStockSummary(workspace.stock.company_stock || []);
+          setSalesmanStockSummary(workspace.stock.salesman_stock || []);
+        }
+
+        if (!failedResources.has('stock_transactions') && workspace.stock_transactions !== null && workspace.stock_transactions !== undefined) {
+          setStockTransactions(workspace.stock_transactions);
+        }
+
+        if (!failedResources.has('expenses') && workspace.expenses !== null && workspace.expenses !== undefined) {
+          setExpenses(workspace.expenses);
+        }
+
+        if (!failedResources.has('visits') && workspace.visits !== null && workspace.visits !== undefined) {
+          setShopVisits(workspace.visits);
+        }
+
+        if (!failedResources.has('closings') && workspace.closings !== null && workspace.closings !== undefined) {
+          setDailyClosings(workspace.closings);
+        }
+
+        if (!failedResources.has('salary') && workspace.salary !== null && workspace.salary !== undefined) {
+          setSalaryIncentives(workspace.salary);
+        }
+
+        if (!failedResources.has('audit_logs') && workspace.audit_logs !== null && workspace.audit_logs !== undefined) {
+          setAuditLogs(workspace.audit_logs);
+        }
+
+        if (!failedResources.has('stock_discrepancies') && workspace.stock_discrepancies !== null && workspace.stock_discrepancies !== undefined) {
+          setStockDiscrepancies(workspace.stock_discrepancies);
+        }
+
+        if (workspace.approval_requests && !failedResources.has('approval_requests')) {
+          setApprovalRequests(workspace.approval_requests);
+        }
+
+        if (workspace.dashboard && !failedResources.has('dashboard')) {
+          setDashboardMetrics(workspace.dashboard);
+        }
+
+        if (workspace.users && !failedResources.has('users') && workspace.users.length > 0) {
+          setUsers(workspace.users);
+        }
+
+        setIsBackendConnected(true);
+        void healthPollerRef.current?.reconcileAfterAuthenticatedSuccess();
+      },
+      onFailure: (outcome, err) => {
+        console.warn('Workspace sync failed:', err);
+        setWorkspaceLoadState('failed');
+        setWorkspaceFailedResources(outcome.failedResources);
+        setSyncError(outcome.syncError);
+      },
+    });
+  }
+
+  // Load all live records from FastAPI backend (single-flight deduplicated)
+  const loadInitialData = useCallback(async (_role?: string, reason: 'initial' | 'retry' | 'recovery' = 'initial') => {
     const token = getAuthToken();
     if (!token || token.startsWith('ks-local-jwt-')) return;
-
-    try {
-      const _activeRole = role || currentUser?.role;
-      // Parallel fetch for all core tables
-      const workspace = await apiRequest<{
-        products: Product[] | null;
-        customers: Customer[] | null;
-        sales: Sale[] | null;
-        payments: Payment[] | null;
-        stock: { company_stock: CompanyStockItem[]; salesman_stock: SalesmanStockItem[] } | null;
-        stock_transactions: StockTransaction[] | null;
-        expenses: Expense[] | null;
-        visits: ShopVisit[] | null;
-        closings: DailyClosing[] | null;
-        salary: SalaryIncentive[] | null;
-        dashboard: DashboardMetrics | null;
-        users: User[] | null;
-        stock_discrepancies?: any[] | null;
-        audit_logs?: AuditLog[] | null;
-        approval_requests?: ApprovalRequest[] | null;
-        _sync_errors?: Array<{ resource: string; message: string }>;
-        _failed_resources?: string[];
-      }>('/api/workspace', { silent: true });
-
-      const syncErrors = workspace._sync_errors || [];
-      const failedResources = new Set(
-        (workspace._failed_resources || []).concat(syncErrors.map((item) => item.resource))
-      );
-
-      if (syncErrors.length > 0) {
-        const details = syncErrors
-          .map((item) => `${item.resource}: ${item.message}`)
-          .join('; ');
-        setStorageStatus('PARTIAL_SYNC');
-        setSyncError(`Partial data sync. Some records could not be retrieved from storage. ${details}`);
-      } else {
-        setSyncError(null);
-      }
-
-      // Safeguard against replacing verified tables with empty arrays on read failures:
-      if (!failedResources.has('products') && workspace.products !== null && workspace.products !== undefined) {
-        const cleanProds = (workspace.products || []).map((p) => ({
-          ...p,
-          active: typeof p.active === 'string' ? (p.active as string).toLowerCase() === 'true' : Boolean(p.active),
-          retail_pack_only: typeof p.retail_pack_only === 'string' ? (p.retail_pack_only as string).toLowerCase() === 'true' : Boolean(p.retail_pack_only),
-        }));
-        setProducts(cleanProds);
-      }
-
-      if (!failedResources.has('customers') && workspace.customers !== null && workspace.customers !== undefined) {
-        setCustomers(workspace.customers);
-      }
-
-      if (!failedResources.has('sales') && workspace.sales !== null && workspace.sales !== undefined) {
-        const salesData = (workspace.sales || []).map((sale) => ({
-          ...sale,
-          lines: sale.lines && sale.lines.length ? sale.lines : sale.items || [],
-        }));
-        setSales(salesData);
-        setSaleItems(salesData.flatMap((sale) => sale.lines || []));
-      }
-
-      if (!failedResources.has('payments') && workspace.payments !== null && workspace.payments !== undefined) {
-        setPayments(workspace.payments);
-      }
-
-      if (!failedResources.has('stock') && workspace.stock !== null && workspace.stock !== undefined) {
-        setCompanyStockSummary(workspace.stock.company_stock || []);
-        setSalesmanStockSummary(workspace.stock.salesman_stock || []);
-      }
-
-      if (!failedResources.has('stock_transactions') && workspace.stock_transactions !== null && workspace.stock_transactions !== undefined) {
-        setStockTransactions(workspace.stock_transactions);
-      }
-
-      if (!failedResources.has('expenses') && workspace.expenses !== null && workspace.expenses !== undefined) {
-        setExpenses(workspace.expenses);
-      }
-
-      if (!failedResources.has('visits') && workspace.visits !== null && workspace.visits !== undefined) {
-        setShopVisits(workspace.visits);
-      }
-
-      if (!failedResources.has('closings') && workspace.closings !== null && workspace.closings !== undefined) {
-        setDailyClosings(workspace.closings);
-      }
-
-      if (!failedResources.has('salary') && workspace.salary !== null && workspace.salary !== undefined) {
-        setSalaryIncentives(workspace.salary);
-      }
-
-      if (!failedResources.has('audit_logs') && workspace.audit_logs !== null && workspace.audit_logs !== undefined) {
-        setAuditLogs(workspace.audit_logs);
-      }
-
-      if (!failedResources.has('stock_discrepancies') && workspace.stock_discrepancies !== null && workspace.stock_discrepancies !== undefined) {
-        setStockDiscrepancies(workspace.stock_discrepancies);
-      }
-
-      if (workspace.approval_requests && !failedResources.has('approval_requests')) {
-        setApprovalRequests(workspace.approval_requests);
-      }
-
-      if (workspace.dashboard && !failedResources.has('dashboard')) {
-        setDashboardMetrics(workspace.dashboard);
-      }
-
-      if (workspace.users && !failedResources.has('users') && workspace.users.length > 0) {
-        setUsers(workspace.users);
-      }
-
-      setIsBackendConnected(true);
-      void reconcileHealthAfterAuthSuccess();
-    } catch (err) {
-      console.warn('Backend live sync notice:', err);
-    }
-  }, [currentUser?.role, reconcileHealthAfterAuthSuccess]);
+    await workspaceHydratorRef.current?.load(reason);
+  }, []);
 
   const refreshDashboardMetrics = useCallback(async () => {
     try {
@@ -1278,6 +1457,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
       if (!health.sheetsConnected) {
+        if (health.storageInitStatus === 'initializing') {
+          setSyncError('Google Sheets storage is still initializing. Workspace will reload automatically once connected.');
+          return;
+        }
         const userRole = String(currentUser?.role || '').toUpperCase();
         const canReconnect = ['OWNER', 'OWNER_ADMIN', 'ADMIN', 'PA', 'PERSONAL_ASSISTANT'].includes(userRole);
         if (!canReconnect) {
@@ -1290,8 +1473,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           return;
         }
       }
-      await loadInitialData();
-      setSyncError(null);
+      await loadInitialData(undefined, 'retry');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error syncing workspace data.';
       setSyncError(msg);
@@ -1299,6 +1481,32 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setIsRefreshing(false);
     }
   };
+
+  const retryWorkspaceLoad = useCallback(async () => {
+    if (workspaceHydratorRef.current?.isInFlight()) {
+      await workspaceHydratorRef.current.load('retry');
+      return;
+    }
+    setIsRefreshing(true);
+    try {
+      const health = await checkHealth();
+      if (!health.backendConnected) {
+        setSyncError('Unable to reach backend API while retrying workspace sync. Please try again in a few seconds.');
+        return;
+      }
+      if (!health.sheetsConnected) {
+        setSyncError(
+          health.storageInitStatus === 'initializing'
+            ? 'Google Sheets storage is still initializing. Workspace will sync automatically once connected.'
+            : 'Google Sheets storage is currently disconnected. Reconnect storage before retrying workspace sync.'
+        );
+        return;
+      }
+      await loadInitialData(undefined, 'retry');
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [checkHealth, loadInitialData]);
 
   // Products CRUD with backend
   const addProduct = async (
@@ -2090,12 +2298,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         refreshDashboardMetrics,
         auditLogs,
         syncError,
+        workspaceLoadState,
+        workspaceFailedResources,
         storageStatus,
         storageInitStatus,
         capabilities,
         refreshCapabilities,
         clearSyncError,
         refreshData,
+        retryWorkspaceLoad,
         isRefreshing,
         isGoogleSheetsConnected,
         persistentWritesEnabled,

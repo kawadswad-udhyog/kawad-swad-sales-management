@@ -3,6 +3,7 @@ import { useStore } from '../context/StoreContext';
 import { Product } from '../types';
 import { createSubmissionNonce, extractUnknownOutcomeInfo, isUnknownOutcomeError } from '../services/api';
 import { UnknownOutcomeBanner } from '../components/common/UnknownOutcomeBanner';
+import { StorageWriteLockNotice } from '../components/common/StorageWriteLockNotice';
 import { shouldBlockDraftNonceReset, useUnknownOutcomeGuard } from '../utils/unknownOutcomeLock';
 import { Package } from 'lucide-react';
 import {
@@ -31,7 +32,12 @@ export const ProductsView: React.FC = () => {
     salesmanStockSummary,
     refreshData,
     isRefreshing,
+    persistentWritesEnabled,
+    isGoogleSheetsConnected,
+    storageInitStatus,
   } = useStore();
+
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
 
   const userRole = String(currentUser?.role || '').toUpperCase();
   const isManager = ['OWNER', 'OWNER_ADMIN', 'ADMIN', 'PA', 'PERSONAL_ASSISTANT', 'PROCUREMENT', 'PURCHASE'].includes(userRole);
@@ -65,6 +71,7 @@ export const ProductsView: React.FC = () => {
     lockWithUnknownOutcome,
     clearAfterVerifiedResolution,
   } = useUnknownOutcomeGuard('products_view');
+  const isWriteDisabled = isOutcomeLocked || isStorageWriteLocked;
 
   const resetForm = (force = false) => {
     if (!force && shouldBlockDraftNonceReset(unknownOutcome)) return;
@@ -83,7 +90,7 @@ export const ProductsView: React.FC = () => {
   };
 
   const handleEditClick = (p: Product) => {
-    if (isOutcomeLocked) return;
+    if (isWriteDisabled) return;
     if (!shouldBlockDraftNonceReset(unknownOutcome)) {
       setProductNonce(null);
     }
@@ -103,6 +110,13 @@ export const ProductsView: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setNotice({
+        msg: 'Persistent Storage Locked: Cannot save product changes while Google Sheets is disconnected or initializing.',
+        error: true,
+      });
+      return;
+    }
     if (isOutcomeLocked) return;
     setNotice(null);
 
@@ -172,6 +186,13 @@ export const ProductsView: React.FC = () => {
   };
 
   const handleToggleActive = async (p: Product) => {
+    if (isStorageWriteLocked) {
+      setNotice({
+        msg: 'Persistent Storage Locked: Cannot change product status while Google Sheets is disconnected or initializing.',
+        error: true,
+      });
+      return;
+    }
     if (isOutcomeLocked) return;
     setUpdatingId(p.product_id);
     setNotice(null);
@@ -268,9 +289,9 @@ export const ProductsView: React.FC = () => {
           {isManager && (
             <button
               type="button"
-              disabled={isOutcomeLocked}
+              disabled={isWriteDisabled}
               onClick={() => {
-                if (isOutcomeLocked) return;
+                if (isWriteDisabled) return;
                 if (isFormOpen && !editingId) {
                   setIsFormOpen(false);
                 } else {
@@ -287,7 +308,8 @@ export const ProductsView: React.FC = () => {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px',
-                opacity: isOutcomeLocked ? 0.5 : 1,
+                opacity: isWriteDisabled ? 0.5 : 1,
+                cursor: isWriteDisabled ? 'not-allowed' : 'pointer',
               }}
             >
               <span>{isFormOpen ? '✕ Close Form' : '➕ Add New Product'}</span>
@@ -295,6 +317,8 @@ export const ProductsView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} className="mb-4" />}
 
       <UnknownOutcomeBanner
         outcome={unknownOutcome}
@@ -331,7 +355,8 @@ export const ProductsView: React.FC = () => {
               <FormActions
                 onCancel={() => resetForm()}
                 cancelLabel="Cancel"
-                saveLabel={editingId ? 'Save Changes' : 'Save Product'}
+                saveLabel={isStorageWriteLocked ? 'Storage Locked' : editingId ? 'Save Changes' : 'Save Product'}
+                disabled={isWriteDisabled}
               />
             }
           >
@@ -570,20 +595,22 @@ export const ProductsView: React.FC = () => {
                               <button
                                 className="secondary"
                                 onClick={() => handleEditClick(p)}
-                                style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+                                disabled={isWriteDisabled}
+                                style={{ padding: '4px 10px', fontSize: '0.8rem', opacity: isWriteDisabled ? 0.5 : 1 }}
                               >
                                 Edit
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleToggleActive(p)}
-                                disabled={updatingId === p.product_id}
+                                disabled={updatingId === p.product_id || isWriteDisabled}
                                 style={{
                                   padding: '4px 10px',
                                   fontSize: '0.8rem',
                                   borderRadius: '4px',
                                   fontWeight: 600,
-                                  cursor: updatingId === p.product_id ? 'not-allowed' : 'pointer',
+                                  cursor: updatingId === p.product_id || isWriteDisabled ? 'not-allowed' : 'pointer',
+                                  opacity: isWriteDisabled ? 0.5 : 1,
                                   background: p.active ? '#fef2f2' : '#ecfdf5',
                                   color: p.active ? '#991b1b' : '#065f46',
                                   border: p.active ? '1px solid #fecaca' : '1px solid #a7f3d0',

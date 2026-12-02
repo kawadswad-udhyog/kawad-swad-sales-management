@@ -296,14 +296,16 @@ def reverse_journal_voucher(
 def calculate_trial_balance(
     start_date: Optional[str] = None,
     as_of_date: Optional[str] = None,
+    fresh: bool = True,
 ) -> Dict[str, Any]:
     """
     Authoritative double-entry trial balance generator.
     Sums all posted journal lines across all active accounts within [start_date, as_of_date].
     Guarantees Total Debits == Total Credits.
     """
-    headers = {str(h["journal_id"]): h for h in db.get_records("JournalHeaders", fresh=True)}
-    lines = db.get_records("JournalLines", fresh=True)
+    raw_headers = db.get_records("JournalHeaders", fresh=fresh)
+    headers = {str(h["journal_id"]): h for h in raw_headers if h.get("journal_id") is not None}
+    lines = db.get_records("JournalLines", fresh=fresh)
 
     account_totals: Dict[str, Dict[str, Any]] = {}
     for code, meta in ACCOUNT_LOOKUP.items():
@@ -318,6 +320,7 @@ def calculate_trial_balance(
             "net_credit": Decimal("0"),
         }
 
+    posted_journal_ids = set()
     for line in lines:
         jid = str(line.get("journal_id", ""))
         hdr = headers.get(jid)
@@ -334,6 +337,7 @@ def calculate_trial_balance(
         if code not in account_totals:
             continue
 
+        posted_journal_ids.add(jid)
         deb = to_decimal(line.get("debit_amount", 0) or 0)
         crd = to_decimal(line.get("credit_amount", 0) or 0)
 
@@ -376,6 +380,7 @@ def calculate_trial_balance(
         "start_date": start_date or "OPENING",
         "as_of_date": as_of_date or business_today(),
         "is_balanced": is_balanced,
+        "posted_entries_count": len(posted_journal_ids),
         "grand_total_debit": round_money(grand_total_debit),
         "grand_total_credit": round_money(grand_total_credit),
         "total_debits": round_money(grand_total_debit),

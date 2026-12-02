@@ -6,6 +6,7 @@ from app.permissions import is_manager, is_salesman, role_v2_of, ui_role
 from app.timeutil import business_today, business_date_of
 from app.calculations.units import parse_currency_amount
 from app.stock_math import balances
+from app.accounting.journal_engine import calculate_trial_balance
 
 router = APIRouter(prefix="/api/dashboard", tags=["Dashboard"])
 
@@ -37,6 +38,7 @@ async def get_dashboard_metrics(current_user: dict = Depends(get_current_user)):
     today_sales_total = 0.0
     monthly_sales_total = 0.0
     total_bills_today = 0
+    total_bills_month = 0
     today_kg_sold = 0.0
     monthly_kg_sold = 0.0
 
@@ -61,6 +63,7 @@ async def get_dashboard_metrics(current_user: dict = Depends(get_current_user)):
 
         if sale_date.startswith(current_month_str):
             monthly_sales_total += amount
+            total_bills_month += 1
             monthly_kg_sold += bill_kg
 
     # Cash and Digital collections today
@@ -193,6 +196,35 @@ async def get_dashboard_metrics(current_user: dict = Depends(get_current_user)):
     warehouse_pkts = sum(max(0, bal) for bal in company_stock.values()) if manager_view else sum(max(0, bal) for p_id, bal in company_stock.items())
     total_finished_pkts = factory_pkts + warehouse_pkts
 
+    # Authoritative General Ledger status (computed from real JournalHeaders & JournalLines, never hardcoded)
+    general_ledger_status = "UNAVAILABLE"
+    general_ledger_is_balanced = None
+    general_ledger_entries_count = 0
+    general_ledger_difference = 0.0
+    can_view_ledger = v2_role in {"OWNER_ADMIN", "ACCOUNTS", "PA", "AUDITOR"}
+    if can_view_ledger:
+        try:
+            tb = calculate_trial_balance(fresh=False)
+            entries_count = int(tb.get("posted_entries_count", 0) or 0)
+            diff_val = float(tb.get("difference", 0.0) or 0.0)
+            is_bal = bool(tb.get("is_balanced", False))
+            general_ledger_entries_count = entries_count
+            general_ledger_difference = round(diff_val, 2)
+            if entries_count == 0 and float(tb.get("total_debits", 0.0) or 0.0) == 0.0 and float(tb.get("total_credits", 0.0) or 0.0) == 0.0:
+                general_ledger_status = "NO_ENTRIES"
+                general_ledger_is_balanced = True
+            elif is_bal:
+                general_ledger_status = "BALANCED"
+                general_ledger_is_balanced = True
+            else:
+                general_ledger_status = "OUT_OF_BALANCE"
+                general_ledger_is_balanced = False
+        except Exception:
+            general_ledger_status = "UNAVAILABLE"
+            general_ledger_is_balanced = None
+            general_ledger_entries_count = 0
+            general_ledger_difference = 0.0
+
     return DashboardMetrics(
         today_sales=round(today_sales_total, 2),
         today_cash=round(today_cash_total, 2),
@@ -201,6 +233,7 @@ async def get_dashboard_metrics(current_user: dict = Depends(get_current_user)):
         zero_stock_items_count=zero_stock_items,
         active_salesmen=active_salesmen,
         total_bills_today=total_bills_today,
+        total_bills_month=total_bills_month,
         monthly_sales=round(monthly_sales_total, 2),
         today_kg_sold=round(today_kg_sold, 3),
         monthly_kg_sold=round(monthly_kg_sold, 3),
@@ -213,6 +246,10 @@ async def get_dashboard_metrics(current_user: dict = Depends(get_current_user)):
         available_finished_packets=total_finished_pkts,
         active_workers_count=active_workers_count,
         workers_present_today=workers_present_today,
+        general_ledger_status=general_ledger_status,
+        general_ledger_is_balanced=general_ledger_is_balanced,
+        general_ledger_entries_count=general_ledger_entries_count,
+        general_ledger_difference=general_ledger_difference,
         role=role_name,
         salesman_user_id=user_id if not manager_view else None,
     )

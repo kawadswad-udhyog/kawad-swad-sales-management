@@ -29,13 +29,12 @@ STOCK_READ_ROLES = {
 }
 
 
-@router.get("/summary", response_model=StockSummaryResponse)
-async def get_stock_summary(current_user: dict = Depends(get_current_user)):
+def _get_stock_summary_impl(current_user: dict, *, fresh: bool = True) -> StockSummaryResponse:
     require_roles(current_user, STOCK_READ_ROLES, detail="Access denied. Viewing stock summary requires authorized inventory or audit permissions.")
     user_id = current_user.get("user_id")
 
-    products = db.get_records("Products", fresh=True)
-    transactions = db.get_records("SalesmanStockLedger", fresh=True)
+    products = db.get_records("Products", fresh=fresh)
+    transactions = db.get_records("SalesmanStockLedger", fresh=fresh)
     users = {str(u.get("user_id")): str(u.get("full_name") or u.get("user_id")) for u in db.get_records("Users")}
     company_balances, salesman_pairs = balances(transactions)
     for prod in products:
@@ -79,6 +78,11 @@ async def get_stock_summary(current_user: dict = Depends(get_current_user)):
         company_stock=company_stock,
         salesman_stock=salesman_stock,
     )
+
+
+@router.get("/summary", response_model=StockSummaryResponse)
+async def get_stock_summary(current_user: dict = Depends(get_current_user)):
+    return _get_stock_summary_impl(current_user, fresh=True)
 
 @router.get("/transactions", response_model=List[StockTransaction])
 async def list_stock_transactions(limit: int = 250, current_user: dict = Depends(get_current_user)):
@@ -226,14 +230,18 @@ class StockDiscrepancyReview(BaseModel):
     notes: str = ""
 
 
-@router.get("/discrepancies")
-async def list_stock_discrepancies(current_user: dict = Depends(get_current_user)):
+def _list_stock_discrepancies_impl(current_user: dict, *, fresh: bool = True):
     require_roles(current_user, STOCK_READ_ROLES, detail="Access denied. Viewing stock discrepancies requires authorized inventory or audit permissions.")
     user_id = str(current_user.get("user_id", ""))
-    records = db.get_records("StockDiscrepancies", fresh=True)
+    records = db.get_records("StockDiscrepancies", fresh=fresh)
     if not is_manager(current_user) and role_v2_of(current_user) != "AUDITOR":
         records = [r for r in records if str(r.get("counted_by_user_id")) == user_id or str(r.get("location")) == user_id]
     return list(reversed(records))
+
+
+@router.get("/discrepancies")
+async def list_stock_discrepancies(current_user: dict = Depends(get_current_user)):
+    return _list_stock_discrepancies_impl(current_user, fresh=True)
 
 
 @router.post("/discrepancies", dependencies=[Depends(require_sheets_connection)])

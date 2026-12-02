@@ -375,6 +375,11 @@ export interface DashboardMetrics {
   active_workers_count?: number;
   workers_present_today?: number;
   zero_stock_items_count?: number;
+  total_bills_month?: number;
+  general_ledger_status?: 'BALANCED' | 'OUT_OF_BALANCE' | 'NO_ENTRIES' | 'UNAVAILABLE' | string;
+  general_ledger_is_balanced?: boolean | null;
+  general_ledger_entries_count?: number;
+  general_ledger_difference?: number;
   role?: string;
   salesman_user_id?: string | null;
 }

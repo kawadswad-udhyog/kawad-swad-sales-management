@@ -138,10 +138,10 @@ def _to_item(row: dict) -> SaleItem:
     )
 
 
-def _to_sale(row: dict, items: List[SaleItem], key: str = "") -> Sale:
+def _to_sale(row: dict, items: List[SaleItem], key: str = "", payments_override: Optional[List[dict]] = None) -> Sale:
     notes = re.sub(r"\[idemp:[^\]]+\]\s*", "", str(row.get("notes", ""))).strip()
     notes = re.sub(r"\[txn:[^\]]+\]\s*", "", notes).strip()
-    payment = _payments_for(str(row.get("sale_id", "")))
+    payment = payments_override if payments_override is not None else _payments_for(str(row.get("sale_id", "")))
     method = _clean(row.get("payment_method")) or (str(payment[0].get("payment_method", "")) if payment else "")
     reference = _clean(row.get("payment_reference"))
     if payment and not reference:
@@ -243,9 +243,9 @@ async def list_sales(current_user: dict = Depends(get_current_user)):
     sales_records = db.get_records("Sales")
     items_records = db.get_records("SaleItems")
     payments = db.get_records("Payments")
-    pay_by_sale = {}
+    pay_by_sale: Dict[str, List[dict]] = {}
     for payment in payments:
-        pay_by_sale.setdefault(str(payment.get("sale_id", "")), payment)
+        pay_by_sale.setdefault(str(payment.get("sale_id", "")), []).append(payment)
     items_by_sale = {}
     for row in items_records:
         items_by_sale.setdefault(str(row.get("sale_id", "")), []).append(_to_item(row))
@@ -259,11 +259,12 @@ async def list_sales(current_user: dict = Depends(get_current_user)):
         if str(row.get("bill_status", "ISSUED")).upper() == "CANCELLED":
             continue
         sale_id = str(row.get("sale_id", ""))
-        if pay_by_sale.get(sale_id) and not row.get("payment_method"):
+        sale_payments = pay_by_sale.get(sale_id, [])
+        if sale_payments and not row.get("payment_method"):
             row = dict(row)
-            row["payment_method"] = pay_by_sale[sale_id].get("payment_method", "")
-            row["payment_reference"] = pay_by_sale[sale_id].get("reference_number", "")
-        result.append(_to_sale(row, items_by_sale.get(sale_id, [])))
+            row["payment_method"] = sale_payments[0].get("payment_method", "")
+            row["payment_reference"] = sale_payments[0].get("reference_number", "")
+        result.append(_to_sale(row, items_by_sale.get(sale_id, []), payments_override=sale_payments))
     return result
 
 

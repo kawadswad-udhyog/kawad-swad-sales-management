@@ -3,6 +3,7 @@ import { useStore } from '../context/StoreContext';
 import { CustomerType } from '../types';
 import { createSubmissionNonce, extractUnknownOutcomeInfo, isUnknownOutcomeError } from '../services/api';
 import { UnknownOutcomeBanner } from '../components/common/UnknownOutcomeBanner';
+import { StorageWriteLockNotice } from '../components/common/StorageWriteLockNotice';
 import { shouldBlockDraftNonceReset, useUnknownOutcomeGuard } from '../utils/unknownOutcomeLock';
 import { ViewType } from '../components/Navigation';
 import { PageHeader } from '../components/common/PageHeader';
@@ -45,7 +46,16 @@ const CUSTOMER_TYPE_OPTIONS: Array<{ value: CustomerType | 'ALL'; label: string 
 ];
 
 export const CustomersView: React.FC<CustomersViewProps> = ({ onNavigate }) => {
-  const { currentUser, customers, addCustomer, setActiveCustomerIdForBilling } = useStore();
+  const {
+    currentUser,
+    customers,
+    addCustomer,
+    setActiveCustomerIdForBilling,
+    persistentWritesEnabled,
+    isGoogleSheetsConnected,
+    storageInitStatus,
+  } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
   const isReadOnlyAuditor = String(currentUser?.role || '').trim().toUpperCase() === 'AUDITOR';
   const [filter, setFilter] = useState('');
   const [selectedType, setSelectedType] = useState<CustomerType | 'ALL'>('ALL');
@@ -71,9 +81,17 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ onNavigate }) => {
     lockWithUnknownOutcome,
     clearAfterVerifiedResolution,
   } = useUnknownOutcomeGuard('customers_view');
+  const isWriteDisabled = isOutcomeLocked || isStorageWriteLocked;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setNotice({
+        msg: 'Persistent Storage Locked: Cannot register a customer while Google Sheets is disconnected or initializing.',
+        error: true,
+      });
+      return;
+    }
     if (isOutcomeLocked) return;
     setNotice(null);
 
@@ -165,9 +183,9 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ onNavigate }) => {
           !isReadOnlyAuditor ? (
             <button
               type="button"
-              disabled={isOutcomeLocked}
+              disabled={isWriteDisabled}
               onClick={() => {
-                if (isOutcomeLocked) return;
+                if (isWriteDisabled) return;
                 setIsFormOpen(!isFormOpen);
               }}
               className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 active:bg-emerald-950 text-white rounded-lg text-xs font-semibold shadow-xs transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
@@ -178,6 +196,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ onNavigate }) => {
           ) : undefined
         }
       />
+
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} />}
 
       <UnknownOutcomeBanner
         outcome={unknownOutcome}
@@ -234,8 +254,9 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ onNavigate }) => {
                   setCustomerNonce(null);
                 }}
                 cancelLabel="Cancel"
-                saveLabel={isSubmitting ? 'Saving...' : 'Save Customer'}
+                saveLabel={isStorageWriteLocked ? 'Storage Locked' : isSubmitting ? 'Saving...' : 'Save Customer'}
                 isLoading={isSubmitting}
+                disabled={isWriteDisabled}
               />
             }
           >
@@ -321,8 +342,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({ onNavigate }) => {
             title="No Customers Found"
             description={filter ? 'No customers match your search criteria.' : 'No customers registered yet.'}
             icon={<Users size={28} />}
-            actionLabel={filter ? 'Clear Search' : 'Add First Customer'}
-            onAction={filter ? () => setFilter('') : () => setIsFormOpen(true)}
+            actionLabel={filter ? 'Clear Search' : !isReadOnlyAuditor && !isWriteDisabled ? 'Add First Customer' : undefined}
+            onAction={filter ? () => setFilter('') : !isReadOnlyAuditor && !isWriteDisabled ? () => setIsFormOpen(true) : undefined}
           />
         </div>
       ) : (

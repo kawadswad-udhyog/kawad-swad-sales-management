@@ -33,6 +33,7 @@ import {
   isUnknownOutcomeError,
 } from '../services/api';
 import { UnknownOutcomeBanner } from '../components/common/UnknownOutcomeBanner';
+import { StorageWriteLockNotice } from '../components/common/StorageWriteLockNotice';
 import { shouldBlockDraftNonceReset, useUnknownOutcomeGuard } from '../utils/unknownOutcomeLock';
 import type {
   QualityCheck,
@@ -66,7 +67,15 @@ function getIstToday(): string {
 }
 
 export const QualityView: React.FC = () => {
-  const { currentUser, products, customers } = useStore();
+  const {
+    currentUser,
+    products,
+    customers,
+    persistentWritesEnabled,
+    isGoogleSheetsConnected,
+    storageInitStatus,
+  } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
   const canonicalRole = resolveCanonical12Role(currentUser?.role);
   const isAuditor = canonicalRole === 'AUDITOR';
   const isFactoryWorker = isFactoryWorkerRole(currentUser?.role);
@@ -126,6 +135,7 @@ export const QualityView: React.FC = () => {
     lockWithUnknownOutcome,
     clearAfterVerifiedResolution,
   } = useUnknownOutcomeGuard('quality_view');
+  const isWriteDisabled = isOutcomeLocked || isStorageWriteLocked;
 
   // Clean form states (POL-013: no fabricated dummy records pre-filled)
   const [newCheck, setNewCheck] = useState({
@@ -215,13 +225,17 @@ export const QualityView: React.FC = () => {
   }, [loadData]);
 
   const handleOpenLotTransition = (lotId: string, targetStatus: 'RELEASED' | 'ON_HOLD' | 'REJECTED') => {
-    if (isOutcomeLocked) return;
+    if (isWriteDisabled) return;
     setError(null);
     setLotActionModal({ lotId, targetStatus, reason: '' });
   };
 
   const handleConfirmLotTransition = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Cannot update lot quality status while Google Sheets is disconnected or initializing.');
+      return;
+    }
     if (!lotActionModal || lotTransitionSubmitting || isOutcomeLocked) return;
     if (lotActionModal.targetStatus !== 'RELEASED' && !lotActionModal.reason.trim()) {
       setError(`Reason is required before marking a lot as ${lotActionModal.targetStatus}.`);
@@ -273,6 +287,10 @@ export const QualityView: React.FC = () => {
 
   const handleCreateCheck = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Cannot record QC check while Google Sheets is disconnected or initializing.');
+      return;
+    }
     if (checkSubmitting || isOutcomeLocked) return;
     const activeNonce = checkNonce || createSubmissionNonce('QC-CHK');
     if (!checkNonce) setCheckNonce(activeNonce);
@@ -298,6 +316,10 @@ export const QualityView: React.FC = () => {
 
   const handleCreateLot = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Cannot create batch lot while Google Sheets is disconnected or initializing.');
+      return;
+    }
     if (lotSubmitting || isOutcomeLocked) return;
     const activeNonce = lotNonce || createSubmissionNonce('QC-LOT');
     if (!lotNonce) setLotNonce(activeNonce);
@@ -323,6 +345,10 @@ export const QualityView: React.FC = () => {
 
   const handleCreateReturn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Cannot log customer return while Google Sheets is disconnected or initializing.');
+      return;
+    }
     if (returnSubmitting || isOutcomeLocked) return;
     const activeNonce = returnNonce || createSubmissionNonce('QC-RET');
     if (!returnNonce) setReturnNonce(activeNonce);
@@ -348,6 +374,10 @@ export const QualityView: React.FC = () => {
 
   const handleCreateComplaint = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Cannot log complaint or recall while Google Sheets is disconnected or initializing.');
+      return;
+    }
     if (complaintSubmitting || isOutcomeLocked) return;
     const activeNonce = complaintNonce || createSubmissionNonce('QC-CMP');
     if (!complaintNonce) setComplaintNonce(activeNonce);
@@ -373,6 +403,10 @@ export const QualityView: React.FC = () => {
 
   const handleResolveComplaint = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setError('Persistent Storage Locked: Cannot close complaint while Google Sheets is disconnected or initializing.');
+      return;
+    }
     if (!showResolveModal || resolveSubmitting || isOutcomeLocked) return;
     const activeNonce = resolveNonce || createSubmissionNonce('QC-CAPA');
     if (!resolveNonce) setResolveNonce(activeNonce);
@@ -420,8 +454,11 @@ export const QualityView: React.FC = () => {
           </button>
           {activeTab === 'lots' && canManageQuality && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowLotModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => {
+                if (isWriteDisabled) return;
+                setShowLotModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-colors disabled:opacity-50"
             >
               <Plus size={14} /> New Batch Lot
@@ -429,8 +466,11 @@ export const QualityView: React.FC = () => {
           )}
           {activeTab === 'checks' && canSubmitCheck && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowCheckModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => {
+                if (isWriteDisabled) return;
+                setShowCheckModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs transition-colors disabled:opacity-50"
             >
               <Plus size={14} /> Record QC Check
@@ -438,8 +478,11 @@ export const QualityView: React.FC = () => {
           )}
           {activeTab === 'returns' && canManageQuality && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowReturnModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => {
+                if (isWriteDisabled) return;
+                setShowReturnModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-700 text-white hover:bg-amber-800 shadow-xs transition-colors disabled:opacity-50"
             >
               <Plus size={14} /> Log Customer Return
@@ -447,8 +490,11 @@ export const QualityView: React.FC = () => {
           )}
           {activeTab === 'complaints' && canManageQuality && (
             <button
-              disabled={isOutcomeLocked}
-              onClick={() => setShowComplaintModal(true)}
+              disabled={isWriteDisabled}
+              onClick={() => {
+                if (isWriteDisabled) return;
+                setShowComplaintModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-red-700 text-white hover:bg-red-800 shadow-xs transition-colors disabled:opacity-50"
             >
               <Plus size={14} /> Log Complaint / Recall
@@ -456,6 +502,8 @@ export const QualityView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} />}
 
       <UnknownOutcomeBanner
         outcome={unknownOutcome}
@@ -621,8 +669,9 @@ export const QualityView: React.FC = () => {
                         {canManageQuality && l.quality_status !== 'RELEASED' && (
                           <button
                             type="button"
+                            disabled={isWriteDisabled}
                             onClick={() => handleOpenLotTransition(l.lot_id, 'RELEASED')}
-                            className="text-2xs font-semibold px-2 py-1 rounded-sm text-emerald-700 hover:bg-emerald-50 border border-emerald-300"
+                            className="text-2xs font-semibold px-2 py-1 rounded-sm text-emerald-700 hover:bg-emerald-50 border border-emerald-300 disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             Release
                           </button>
@@ -630,8 +679,9 @@ export const QualityView: React.FC = () => {
                         {canManageQuality && l.quality_status !== 'ON_HOLD' && (
                           <button
                             type="button"
+                            disabled={isWriteDisabled}
                             onClick={() => handleOpenLotTransition(l.lot_id, 'ON_HOLD')}
-                            className="text-2xs font-semibold px-2 py-1 rounded-sm text-amber-700 hover:bg-amber-50 border border-amber-300"
+                            className="text-2xs font-semibold px-2 py-1 rounded-sm text-amber-700 hover:bg-amber-50 border border-amber-300 disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             Hold
                           </button>
@@ -639,8 +689,9 @@ export const QualityView: React.FC = () => {
                         {canManageQuality && l.quality_status !== 'REJECTED' && (
                           <button
                             type="button"
+                            disabled={isWriteDisabled}
                             onClick={() => handleOpenLotTransition(l.lot_id, 'REJECTED')}
-                            className="text-2xs font-semibold px-2 py-1 rounded-sm text-red-700 hover:bg-red-50 border border-red-300"
+                            className="text-2xs font-semibold px-2 py-1 rounded-sm text-red-700 hover:bg-red-50 border border-red-300 disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             Reject
                           </button>
@@ -873,8 +924,12 @@ export const QualityView: React.FC = () => {
                     <td className="px-4 py-3 text-center">
                       {canCloseComplaint && comp.status !== 'CLOSED' && (
                         <button
-                          onClick={() => setShowResolveModal(comp)}
-                          className="text-2xs font-semibold px-2 py-1 rounded-sm bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100"
+                          disabled={isWriteDisabled}
+                          onClick={() => {
+                            if (isWriteDisabled) return;
+                            setShowResolveModal(comp);
+                          }}
+                          className="text-2xs font-semibold px-2 py-1 rounded-sm bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           Resolve & Close
                         </button>
@@ -949,7 +1004,7 @@ export const QualityView: React.FC = () => {
 
             <FormActions>
               <CancelButton onClick={() => { if (shouldBlockDraftNonceReset(unknownOutcome)) return; setShowCheckModal(false); setCheckNonce(''); }} />
-              <SaveButton label="Submit Inspection" variant="primary" isLoading={checkSubmitting} />
+              <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Submit Inspection'} variant="primary" isLoading={checkSubmitting} disabled={isWriteDisabled} />
             </FormActions>
           </form>
         </FormLayout>
@@ -1019,7 +1074,7 @@ export const QualityView: React.FC = () => {
 
             <FormActions>
               <CancelButton onClick={() => { if (shouldBlockDraftNonceReset(unknownOutcome)) return; setShowLotModal(false); setLotNonce(''); }} />
-              <SaveButton label="Generate Lot" variant="primary" isLoading={lotSubmitting} />
+              <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Generate Lot'} variant="primary" isLoading={lotSubmitting} disabled={isWriteDisabled} />
             </FormActions>
           </form>
         </FormLayout>
@@ -1153,7 +1208,7 @@ export const QualityView: React.FC = () => {
 
             <FormActions>
               <CancelButton onClick={() => { if (shouldBlockDraftNonceReset(unknownOutcome)) return; setShowReturnModal(false); setReturnNonce(''); }} />
-              <SaveButton label="Accept Return to Quarantine" variant="primary" isLoading={returnSubmitting} />
+              <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Accept Return to Quarantine'} variant="primary" isLoading={returnSubmitting} disabled={isWriteDisabled} />
             </FormActions>
           </form>
         </FormLayout>
@@ -1216,7 +1271,7 @@ export const QualityView: React.FC = () => {
 
             <FormActions>
               <CancelButton onClick={() => { if (shouldBlockDraftNonceReset(unknownOutcome)) return; setShowComplaintModal(false); setComplaintNonce(''); }} />
-              <SaveButton label="Submit Ticket" variant="danger" isLoading={complaintSubmitting} />
+              <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Submit Ticket'} variant="danger" isLoading={complaintSubmitting} disabled={isWriteDisabled} />
             </FormActions>
           </form>
         </FormLayout>
@@ -1254,7 +1309,7 @@ export const QualityView: React.FC = () => {
 
             <FormActions>
               <CancelButton onClick={() => { if (shouldBlockDraftNonceReset(unknownOutcome)) return; setShowResolveModal(null); setResolveNonce(''); }} />
-              <SaveButton label="Close Ticket with CAPA" variant="primary" isLoading={resolveSubmitting} />
+              <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Close Ticket with CAPA'} variant="primary" isLoading={resolveSubmitting} disabled={isWriteDisabled} />
             </FormActions>
           </form>
         </FormLayout>
@@ -1308,9 +1363,10 @@ export const QualityView: React.FC = () => {
                 }}
               />
               <SaveButton
-                label={`Confirm ${lotActionModal.targetStatus}`}
+                label={isStorageWriteLocked ? 'Storage Locked' : `Confirm ${lotActionModal.targetStatus}`}
                 variant={lotActionModal.targetStatus === 'REJECTED' ? 'danger' : 'primary'}
                 isLoading={lotTransitionSubmitting}
+                disabled={isWriteDisabled}
               />
             </FormActions>
           </form>

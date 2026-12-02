@@ -15,6 +15,7 @@ import {
   UNKNOWN_OUTCOME_STANDARD_MSG,
 } from '../services/api';
 import { UnknownOutcomeBanner } from '../components/common/UnknownOutcomeBanner';
+import { StorageWriteLockNotice } from '../components/common/StorageWriteLockNotice';
 import { shouldBlockDraftNonceReset, useUnknownOutcomeGuard } from '../utils/unknownOutcomeLock';
 import {
   Truck,
@@ -59,7 +60,11 @@ export const StockView: React.FC = () => {
     submitStockDiscrepancy,
     reviewStockDiscrepancy,
     refreshData,
+    persistentWritesEnabled,
+    isGoogleSheetsConnected,
+    storageInitStatus,
   } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
 
   const canonicalRole = resolveCanonical12Role(currentUser?.role);
   const isAuditor = canonicalRole === 'AUDITOR';
@@ -178,6 +183,7 @@ export const StockView: React.FC = () => {
     lockWithUnknownOutcome,
     clearAfterVerifiedResolution,
   } = useUnknownOutcomeGuard('stock_view');
+  const isWriteDisabled = isOutcomeLocked || isStorageWriteLocked;
 
   const loadLoadingPasses = async () => {
     try {
@@ -240,6 +246,10 @@ export const StockView: React.FC = () => {
 
   const handleCreateLoadingPass = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setLoadingPassNotice({ msg: 'Persistent Storage Locked: Google Sheets is currently disconnected or initializing.', error: true });
+      return;
+    }
     if (isCreatingPass || isOutcomeLocked) return;
     setLoadingPassNotice(null);
 
@@ -298,6 +308,10 @@ export const StockView: React.FC = () => {
   };
 
   const handleAcceptPass = async (passIdOrNumber: string) => {
+    if (isStorageWriteLocked) {
+      setLoadingPassNotice({ msg: 'Persistent Storage Locked: Google Sheets is currently disconnected or initializing.', error: true });
+      return;
+    }
     if (acceptingPassId || isOutcomeLocked) return;
     const activeNonce = acceptPassNonces[passIdOrNumber] || createSubmissionNonce('STK-VLA');
     if (!acceptPassNonces[passIdOrNumber]) {
@@ -335,6 +349,10 @@ export const StockView: React.FC = () => {
 
   const handleReportDiscrepancy = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setDiscrepancyError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (!discrepancyModalPass || isSubmittingDiscrepancy || isOutcomeLocked) return;
     setDiscrepancyError(null);
     if (!discrepancyNotes.trim()) {
@@ -376,6 +394,10 @@ export const StockView: React.FC = () => {
   };
 
   const handleCancelPass = async (passIdOrNumber: string) => {
+    if (isStorageWriteLocked) {
+      setLoadingPassNotice({ msg: 'Persistent Storage Locked: Google Sheets is currently disconnected or initializing.', error: true });
+      return;
+    }
     if (cancellingPassId || isOutcomeLocked) return;
     const activeNonce = cancelPassNonces[passIdOrNumber] || createSubmissionNonce('STK-VLC');
     if (!cancelPassNonces[passIdOrNumber]) {
@@ -432,6 +454,10 @@ export const StockView: React.FC = () => {
 
   const handleResolveLegacyCost = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setBatchNotice({ msg: 'Persistent Storage Locked: Google Sheets is currently disconnected or initializing.', error: true });
+      return;
+    }
     if (!resolvingBatchId || resolvingLoading || isOutcomeLocked) return;
     const batchKey = resolvingBatchId;
     const activeNonce = resolveCostNonces[batchKey] || createSubmissionNonce('STK-COST');
@@ -512,6 +538,10 @@ export const StockView: React.FC = () => {
 
   const handleReconcileOpening = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setReconNotice({ msg: 'Persistent Storage Locked: Google Sheets is currently disconnected or initializing.', error: true });
+      return;
+    }
     if (reconLoading || isOutcomeLocked) return;
     setReconNotice(null);
     if (!reconProductId) {
@@ -564,6 +594,10 @@ export const StockView: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Google Sheets is currently disconnected or initializing.', error: true });
+      return;
+    }
     if (movementSubmitting || isOutcomeLocked) return;
     setNotice(null);
 
@@ -606,6 +640,10 @@ export const StockView: React.FC = () => {
 
   const handleDiscrepancySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Google Sheets is currently disconnected or initializing.', error: true });
+      return;
+    }
     if (discSubmitting || isOutcomeLocked) return;
     setNotice(null);
     if (!discProductId) {
@@ -640,6 +678,10 @@ export const StockView: React.FC = () => {
   };
 
   const handleReview = async (discrepancyId: string, action: 'APPROVE' | 'REJECT') => {
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Google Sheets is currently disconnected or initializing.', error: true });
+      return;
+    }
     if (reviewingDiscId || isOutcomeLocked) return;
     const key = `${discrepancyId}:${action}`;
     const activeNonce = reviewNonces[key] || createSubmissionNonce('STK-REV');
@@ -825,6 +867,10 @@ export const StockView: React.FC = () => {
           Ready-to-sell packet stock across Factory, Warehouse, Field Salesmen, and Channels
         </p>
       </div>
+
+      {isStorageWriteLocked && (
+        <StorageWriteLockNotice storageInitStatus={storageInitStatus} />
+      )}
 
       <UnknownOutcomeBanner
         outcome={unknownOutcome}
@@ -1188,8 +1234,9 @@ export const StockView: React.FC = () => {
 
               <div className="flex justify-end pt-2">
                 <SaveButton
-                  label="Submit Audited Reconciliation"
+                  label={isStorageWriteLocked ? 'Storage Locked' : 'Submit Audited Reconciliation'}
                   isLoading={reconLoading}
+                  disabled={isWriteDisabled}
                 />
               </div>
             </form>
@@ -1289,7 +1336,7 @@ export const StockView: React.FC = () => {
                   )}
 
                   <div className="flex justify-end pt-2">
-                    <SaveButton label="Record Stock Movement" isLoading={movementSubmitting} />
+                    <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Record Stock Movement'} isLoading={movementSubmitting} disabled={isWriteDisabled} />
                   </div>
                 </form>
           </>
@@ -1450,7 +1497,7 @@ export const StockView: React.FC = () => {
           </div>
 
           <div className="flex justify-end pt-2">
-            <SaveButton label="Record Physical Audit Count" isLoading={discSubmitting} />
+            <SaveButton label={isStorageWriteLocked ? 'Storage Locked' : 'Record Physical Audit Count'} isLoading={discSubmitting} disabled={isWriteDisabled} />
           </div>
         </form>
 
@@ -1524,8 +1571,8 @@ export const StockView: React.FC = () => {
                             <div className="actions" style={{ gap: '4px' }}>
                               <button
                                 type="button"
-                                disabled={Boolean(reviewingDiscId)}
-                                style={{ padding: '3px 8px', fontSize: '0.75rem', background: '#16a34a', color: '#fff' }}
+                                disabled={Boolean(reviewingDiscId) || isWriteDisabled}
+                                style={{ padding: '3px 8px', fontSize: '0.75rem', background: '#16a34a', color: '#fff', opacity: isWriteDisabled ? 0.5 : 1 }}
                                 onClick={() => handleReview(d.discrepancy_id, 'APPROVE')}
                               >
                                 {reviewingDiscId === d.discrepancy_id ? 'Saving...' : 'Approve'}
@@ -1533,8 +1580,8 @@ export const StockView: React.FC = () => {
                               <button
                                 type="button"
                                 className="secondary"
-                                disabled={Boolean(reviewingDiscId)}
-                                style={{ padding: '3px 8px', fontSize: '0.75rem', color: '#dc2626' }}
+                                disabled={Boolean(reviewingDiscId) || isWriteDisabled}
+                                style={{ padding: '3px 8px', fontSize: '0.75rem', color: '#dc2626', opacity: isWriteDisabled ? 0.5 : 1 }}
                                 onClick={() => handleReview(d.discrepancy_id, 'REJECT')}
                               >
                                 Reject
@@ -1761,9 +1808,9 @@ export const StockView: React.FC = () => {
                         setResolvingBatchId(null);
                       }}
                       cancelLabel="Cancel"
-                      saveLabel="Save Batch Cost"
+                      saveLabel={isStorageWriteLocked ? 'Storage Locked' : 'Save Batch Cost'}
                       isLoading={resolvingLoading}
-                      disabled={resolveRate <= 0 || !resolveNotes.trim()}
+                      disabled={resolveRate <= 0 || !resolveNotes.trim() || isWriteDisabled}
                     />
                   }
                 >
@@ -1876,7 +1923,9 @@ export const StockView: React.FC = () => {
                                 <button
                                   type="button"
                                   className="secondary"
+                                  disabled={isWriteDisabled}
                                   onClick={() => {
+                                    if (isWriteDisabled) return;
                                     setResolveCostNonces((prev) => {
                                       const next = { ...prev };
                                       delete next[b.batch_id];
@@ -1887,7 +1936,7 @@ export const StockView: React.FC = () => {
                                     setResolveStatus(isEstimated ? 'ESTIMATED' : 'ACTUAL');
                                     setResolveNotes(b.cost_notes || '');
                                   }}
-                                  style={{ fontSize: '0.75rem', padding: '2px 8px' }}
+                                  style={{ fontSize: '0.75rem', padding: '2px 8px', opacity: isWriteDisabled ? 0.5 : 1 }}
                                 >
                                   ⚖️ Resolve
                                 </button>
@@ -2031,13 +2080,15 @@ export const StockView: React.FC = () => {
                     <div className="flex flex-col sm:flex-row items-center justify-end gap-2.5 pt-2">
                       <button
                         type="button"
+                        disabled={isWriteDisabled}
                         onClick={() => {
+                          if (isWriteDisabled) return;
                           setDiscrepancyModalPass(pass);
                           setDiscrepancyNotes('');
                           setDiscrepancyNonce('');
                           setDiscrepancyError(null);
                         }}
-                        className="w-full sm:w-auto px-4 py-2.5 text-xs font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                        className="w-full sm:w-auto px-4 py-2.5 text-xs font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <AlertTriangle className="w-4 h-4 text-amber-700" />
                         <span>Report Discrepancy / गड़बड़ी दर्ज करें</span>
@@ -2045,9 +2096,9 @@ export const StockView: React.FC = () => {
 
                       <button
                         type="button"
-                        disabled={acceptingPassId === pass.pass_id}
+                        disabled={acceptingPassId === pass.pass_id || isWriteDisabled}
                         onClick={() => handleAcceptPass(pass.pass_id)}
-                        className="w-full sm:w-auto px-6 py-2.5 text-xs font-extrabold text-white bg-emerald-700 hover:bg-emerald-800 shadow-sm hover:shadow rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                        className="w-full sm:w-auto px-6 py-2.5 text-xs font-extrabold text-white bg-emerald-700 hover:bg-emerald-800 shadow-sm hover:shadow rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         {acceptingPassId === pass.pass_id ? (
                           <>
@@ -2285,10 +2336,12 @@ export const StockView: React.FC = () => {
 
                   <button
                     type="submit"
-                    disabled={isCreatingPass || passSummary.totalPackets <= 0 || passSummary.hasExceededStock}
+                    disabled={isCreatingPass || passSummary.totalPackets <= 0 || passSummary.hasExceededStock || isWriteDisabled}
                     className="w-full sm:w-auto px-6 py-3 bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold text-sm rounded-xl shadow-sm transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                   >
-                    {isCreatingPass ? (
+                    {isStorageWriteLocked ? (
+                      <span>Storage Locked</span>
+                    ) : isCreatingPass ? (
                       <>
                         <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
                         <span>Generating Loading Pass...</span>
@@ -2432,8 +2485,8 @@ export const StockView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleAcceptPass(pass.pass_id)}
-                                  disabled={acceptingPassId === pass.pass_id}
-                                  className="px-2.5 py-1 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer shadow-2xs"
+                                  disabled={acceptingPassId === pass.pass_id || isWriteDisabled}
+                                  className="px-2.5 py-1 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
                                   {acceptingPassId === pass.pass_id ? 'Accepting...' : 'Accept'}
                                 </button>
@@ -2443,9 +2496,9 @@ export const StockView: React.FC = () => {
                               {isPending && isManager && (
                                 <button
                                   type="button"
-                                  disabled={Boolean(cancellingPassId)}
-                                  onClick={() => setCancelPassTargetId(pass.pass_id)}
-                                  className="px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-50"
+                                  disabled={Boolean(cancellingPassId) || isWriteDisabled}
+                                  onClick={() => { if (!isWriteDisabled) setCancelPassTargetId(pass.pass_id); }}
+                                  className="px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                   title="Cancel Pass"
                                 >
                                   {cancellingPassId === pass.pass_id ? 'Cancelling...' : 'Cancel'}
@@ -2580,10 +2633,10 @@ export const StockView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => handleAcceptPass(viewingPass.pass_id)}
-                      disabled={acceptingPassId === viewingPass.pass_id}
-                      className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer shadow-xs"
+                      disabled={acceptingPassId === viewingPass.pass_id || isWriteDisabled}
+                      className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {acceptingPassId === viewingPass.pass_id ? 'Accepting...' : 'Accept Stock'}
+                      {isStorageWriteLocked ? 'Storage Locked' : acceptingPassId === viewingPass.pass_id ? 'Accepting...' : 'Accept Stock'}
                     </button>
                   )}
                 </div>
@@ -2654,10 +2707,10 @@ export const StockView: React.FC = () => {
                   </button>
                   <button
                     type="submit"
-                    disabled={isSubmittingDiscrepancy || !discrepancyNotes.trim()}
-                    className="px-4 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl cursor-pointer shadow-xs disabled:opacity-50"
+                    disabled={isSubmittingDiscrepancy || !discrepancyNotes.trim() || isWriteDisabled}
+                    className="px-4 py-2 text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-xl cursor-pointer shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {isSubmittingDiscrepancy ? 'Submitting...' : 'Submit Discrepancy'}
+                    {isStorageWriteLocked ? 'Storage Locked' : isSubmittingDiscrepancy ? 'Submitting...' : 'Submit Discrepancy'}
                   </button>
                 </div>
               </form>
@@ -2683,11 +2736,11 @@ export const StockView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    disabled={Boolean(cancellingPassId)}
+                    disabled={Boolean(cancellingPassId) || isWriteDisabled}
                     onClick={() => handleCancelPass(cancelPassTargetId)}
-                    className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl cursor-pointer disabled:opacity-50"
+                    className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {cancellingPassId === cancelPassTargetId ? 'Cancelling...' : 'Confirm Cancel Pass'}
+                    {isStorageWriteLocked ? 'Storage Locked' : cancellingPassId === cancelPassTargetId ? 'Cancelling...' : 'Confirm Cancel Pass'}
                   </button>
                 </div>
               </div>

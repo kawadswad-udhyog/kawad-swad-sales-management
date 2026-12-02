@@ -31,7 +31,219 @@ import {
   Lock,
   Plus,
   Briefcase,
+  RefreshCw,
 } from 'lucide-react';
+import type { DashboardMetrics, WorkspaceLoadState } from '../context/StoreContext';
+
+export interface DashboardKpiDisplay {
+  todaySalesValue: string;
+  todaySalesSubtext: string;
+  todaySalesUnavailable: boolean;
+  monthlySalesValue: string;
+  monthlySalesSubtext: string;
+  monthlySalesUnavailable: boolean;
+  pendingApprovalsValue: string | number;
+  pendingApprovalsSubtext: string;
+  pendingApprovalsCount: number;
+  pendingApprovalsUnavailable: boolean;
+  pendingExpensesValue: string | number;
+  pendingExpensesSubtext: string;
+  pendingExpensesCount: number;
+  pendingExpensesUnavailable: boolean;
+  stockSkusValue: string | number;
+  stockSkusSubtext: string;
+  stockSkusUnavailable: boolean;
+  activeProductsValue: string | number;
+  activeProductsSubtext: string;
+  activeProductsUnavailable: boolean;
+  customersValue: string | number;
+  customersSubtext: string;
+  customersUnavailable: boolean;
+  generalLedgerValue: string;
+  generalLedgerSubtext: string;
+  generalLedgerAlert: boolean;
+  generalLedgerAlertColor: 'amber' | 'red';
+}
+
+export function computeDashboardKpis(params: {
+  workspaceLoadState: WorkspaceLoadState;
+  workspaceFailedResources: string[];
+  dashboardMetrics: DashboardMetrics | null;
+  sales: any[];
+  expenses: any[];
+  approvalRequests: any[];
+  companyStockSummary: any[];
+  products: any[];
+  customers: any[];
+  todayStr: string;
+}): DashboardKpiDisplay {
+  const {
+    workspaceLoadState,
+    workspaceFailedResources,
+    dashboardMetrics,
+    sales,
+    expenses,
+    approvalRequests,
+    companyStockSummary,
+    products,
+    customers,
+    todayStr,
+  } = params;
+  const currentMonthStr = todayStr.slice(0, 7);
+  const failedSet = new Set(workspaceFailedResources || []);
+  const totalFailed = workspaceLoadState === 'failed' || failedSet.has('*');
+  const isInitialLoading =
+    (workspaceLoadState === 'idle' || workspaceLoadState === 'loading') && !dashboardMetrics;
+
+  const resourceUnavailable = (res: string) => totalFailed || failedSet.has(res);
+  const dashboardUnavailable = resourceUnavailable('dashboard');
+
+  const safeSales = Array.isArray(sales) ? sales : [];
+  const safeExpenses = Array.isArray(expenses) ? expenses : [];
+  const safeApprovals = Array.isArray(approvalRequests) ? approvalRequests : [];
+  const safeStockItems = Array.isArray(companyStockSummary) ? companyStockSummary : [];
+  const safeProducts = Array.isArray(products) ? products : [];
+  const safeCustomers = Array.isArray(customers) ? customers : [];
+
+  const validSales = safeSales.filter(
+    (s) =>
+      String(s?.txn_status || 'COMPLETE').toUpperCase() !== 'INCOMPLETE' &&
+      String(s?.bill_status || 'ISSUED').toUpperCase() !== 'CANCELLED'
+  );
+  const todaySalesList = validSales.filter((s) => String(s?.sale_datetime || '').slice(0, 10) === todayStr);
+  const monthSalesList = validSales.filter((s) => String(s?.sale_datetime || '').slice(0, 7) === currentMonthStr);
+
+  const salesAndDashboardUnavailable = dashboardUnavailable && resourceUnavailable('sales');
+
+  // Today's Sales — prefer authoritative backend dashboardMetrics.today_sales
+  const todayBillsCount =
+    typeof dashboardMetrics?.total_bills_today === 'number'
+      ? dashboardMetrics.total_bills_today
+      : todaySalesList.length;
+  const todayRevenue =
+    typeof dashboardMetrics?.today_sales === 'number'
+      ? Number(dashboardMetrics.today_sales)
+      : todaySalesList.reduce((sum, s) => sum + (Number(s?.bill_total) || 0), 0);
+
+  // Monthly Sales — prefer authoritative backend dashboardMetrics.monthly_sales consistently
+  const monthBillsCount =
+    typeof dashboardMetrics?.total_bills_month === 'number'
+      ? dashboardMetrics.total_bills_month
+      : monthSalesList.length;
+  const monthRevenue =
+    typeof dashboardMetrics?.monthly_sales === 'number'
+      ? Number(dashboardMetrics.monthly_sales)
+      : monthSalesList.reduce((sum, s) => sum + (Number(s?.bill_total) || 0), 0);
+
+  // Pending approvals
+  const approvalsUnavailable = resourceUnavailable('approval_requests') && dashboardUnavailable;
+  const pendingApprovalReqs = safeApprovals.filter(
+    (r) => String(r?.status || '').toUpperCase() === 'PENDING'
+  ).length;
+  const pendingApprovalsCount =
+    pendingApprovalReqs + Number(dashboardMetrics?.pending_production_approvals || 0);
+
+  // Pending expenses — prefer authoritative backend dashboardMetrics.pending_expenses when available
+  const expensesUnavailable = resourceUnavailable('expenses') && dashboardUnavailable;
+  const pendingExpenseRows = safeExpenses.filter((e) =>
+    ['PENDING', 'PENDING_APPROVAL', 'SUBMITTED'].includes(String(e?.approval_status || '').toUpperCase())
+  ).length;
+  const pendingExpensesCount =
+    typeof dashboardMetrics?.pending_expenses === 'number'
+      ? Number(dashboardMetrics.pending_expenses)
+      : pendingExpenseRows;
+
+  const stockUnavailable = resourceUnavailable('stock');
+  const productsUnavailable = resourceUnavailable('products');
+  const customersUnavailable = resourceUnavailable('customers');
+
+  const formatMoney = (n: number) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+  const unavailableLabel = isInitialLoading ? 'Loading…' : 'Unavailable';
+  const unavailableSub = isInitialLoading ? 'Syncing with Google Sheets…' : 'Data unavailable — retry sync';
+
+  // Authoritative General Ledger status (never hardcoded)
+  let generalLedgerValue = unavailableLabel;
+  let generalLedgerSubtext = unavailableSub;
+  let generalLedgerAlert = totalFailed || dashboardUnavailable;
+  let generalLedgerAlertColor: 'amber' | 'red' = totalFailed ? 'red' : 'amber';
+
+  if (!isInitialLoading && !dashboardUnavailable && dashboardMetrics) {
+    const glStatus = String(dashboardMetrics.general_ledger_status || 'UNAVAILABLE').toUpperCase();
+    const glCount = Number(dashboardMetrics.general_ledger_entries_count || 0);
+    const glDiff = Number(dashboardMetrics.general_ledger_difference || 0);
+    if (glStatus === 'BALANCED') {
+      generalLedgerValue = 'Balanced';
+      generalLedgerSubtext = `${glCount} posted journal ${glCount === 1 ? 'entry' : 'entries'} verified`;
+      generalLedgerAlert = false;
+    } else if (glStatus === 'NO_ENTRIES') {
+      generalLedgerValue = 'No Entries';
+      generalLedgerSubtext = 'No posted journal vouchers yet';
+      generalLedgerAlert = false;
+    } else if (glStatus === 'OUT_OF_BALANCE') {
+      generalLedgerValue = 'Out of Balance';
+      generalLedgerSubtext = `Variance ₹${glDiff.toLocaleString('en-IN', { maximumFractionDigits: 2 })} — review required`;
+      generalLedgerAlert = true;
+      generalLedgerAlertColor = 'red';
+    } else {
+      generalLedgerValue = 'Unavailable';
+      generalLedgerSubtext = 'Trial balance status unavailable';
+      generalLedgerAlert = true;
+      generalLedgerAlertColor = 'amber';
+    }
+  }
+
+  return {
+    todaySalesValue: isInitialLoading || salesAndDashboardUnavailable ? '—' : formatMoney(todayRevenue),
+    todaySalesSubtext:
+      isInitialLoading || salesAndDashboardUnavailable
+        ? unavailableSub
+        : `${todayBillsCount} bills generated today`,
+    todaySalesUnavailable: salesAndDashboardUnavailable,
+
+    monthlySalesValue: isInitialLoading || salesAndDashboardUnavailable ? '—' : formatMoney(monthRevenue),
+    monthlySalesSubtext:
+      isInitialLoading || salesAndDashboardUnavailable
+        ? unavailableSub
+        : `${monthBillsCount} total orders this month`,
+    monthlySalesUnavailable: salesAndDashboardUnavailable,
+
+    pendingApprovalsValue: isInitialLoading || approvalsUnavailable ? '—' : pendingApprovalsCount,
+    pendingApprovalsSubtext:
+      isInitialLoading || approvalsUnavailable
+        ? unavailableSub
+        : 'Production & discrepancy reviews',
+    pendingApprovalsCount: isInitialLoading || approvalsUnavailable ? 0 : pendingApprovalsCount,
+    pendingApprovalsUnavailable: approvalsUnavailable,
+
+    pendingExpensesValue: isInitialLoading || expensesUnavailable ? '—' : pendingExpensesCount,
+    pendingExpensesSubtext:
+      isInitialLoading || expensesUnavailable
+        ? unavailableSub
+        : 'Staff claims awaiting approval',
+    pendingExpensesCount: isInitialLoading || expensesUnavailable ? 0 : pendingExpensesCount,
+    pendingExpensesUnavailable: expensesUnavailable,
+
+    stockSkusValue: isInitialLoading || stockUnavailable ? '—' : safeStockItems.length,
+    stockSkusSubtext:
+      isInitialLoading || stockUnavailable ? unavailableSub : 'Warehouse stock items',
+    stockSkusUnavailable: stockUnavailable,
+
+    activeProductsValue: isInitialLoading || productsUnavailable ? '—' : safeProducts.length,
+    activeProductsSubtext:
+      isInitialLoading || productsUnavailable ? unavailableSub : 'Approved master catalog',
+    activeProductsUnavailable: productsUnavailable,
+
+    customersValue: isInitialLoading || customersUnavailable ? '—' : safeCustomers.length,
+    customersSubtext:
+      isInitialLoading || customersUnavailable ? unavailableSub : 'Active retail & wholesale stores',
+    customersUnavailable: customersUnavailable,
+
+    generalLedgerValue,
+    generalLedgerSubtext,
+    generalLedgerAlert,
+    generalLedgerAlertColor,
+  };
+}
 
 interface DashboardViewProps {
   onNavigate: (view: ViewType) => void;
@@ -55,6 +267,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     companyStockSummary,
     salesmanStockSummary,
     approvalRequests,
+    workspaceLoadState,
+    workspaceFailedResources,
+    syncError,
+    isRefreshing,
+    retryWorkspaceLoad,
   } = useStore();
 
   const role = currentUser?.role;
@@ -73,32 +290,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const safeProducts = Array.isArray(products) ? products : [];
   const safeStockItems = Array.isArray(companyStockSummary) ? companyStockSummary : [];
 
-  // Filter calculations
+  const kpis = computeDashboardKpis({
+    workspaceLoadState,
+    workspaceFailedResources,
+    dashboardMetrics,
+    sales: safeSales,
+    expenses: safeExpenses,
+    approvalRequests: Array.isArray(approvalRequests) ? approvalRequests : [],
+    companyStockSummary: safeStockItems,
+    products: safeProducts,
+    customers: safeCustomers,
+    todayStr,
+  });
+
+  // Derived numeric helpers for sub-workspace views
   const todaySales = safeSales.filter(
-    (s) => String(s?.sale_datetime || '').slice(0, 10) === todayStr && s?.bill_status === 'ISSUED'
+    (s) =>
+      String(s?.sale_datetime || '').slice(0, 10) === todayStr &&
+      String(s?.txn_status || 'COMPLETE').toUpperCase() !== 'INCOMPLETE' &&
+      String(s?.bill_status || 'ISSUED').toUpperCase() !== 'CANCELLED'
   );
   const monthSales = safeSales.filter(
-    (s) => String(s?.sale_datetime || '').slice(0, 7) === currentMonthStr && s?.bill_status === 'ISSUED'
+    (s) =>
+      String(s?.sale_datetime || '').slice(0, 7) === currentMonthStr &&
+      String(s?.txn_status || 'COMPLETE').toUpperCase() !== 'INCOMPLETE' &&
+      String(s?.bill_status || 'ISSUED').toUpperCase() !== 'CANCELLED'
   );
-
   const todayRevenue = Number(
     dashboardMetrics?.today_sales ??
     todaySales.reduce((sum, s) => sum + (Number(s?.bill_total) || 0), 0) ??
     0
   );
   const monthRevenue = Number(
-    monthSales.reduce((sum, s) => sum + (Number(s?.bill_total) || 0), 0) || 0
-  );
-
-  const pendingApprovals = Number(
-    (approvalRequests?.filter((r) => r.status === 'PENDING').length || 0) +
-    (dashboardMetrics?.pending_production_approvals || 0)
-  );
-  const pendingExpenses = Number(
-    safeExpenses.filter((e) => String(e?.approval_status || '').toUpperCase() === 'PENDING').length ||
-    dashboardMetrics?.pending_expenses ||
+    dashboardMetrics?.monthly_sales ??
+    monthSales.reduce((sum, s) => sum + (Number(s?.bill_total) || 0), 0) ??
     0
   );
+  const pendingApprovals = kpis.pendingApprovalsCount;
+  const pendingExpenses = kpis.pendingExpensesCount;
 
   // ==========================================================================
   // 1. SALESMAN DASHBOARD (Mobile-first, large tap targets)
@@ -749,37 +978,79 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
+      {(workspaceLoadState === 'failed' || workspaceLoadState === 'partial') && (
+        <div
+          role="alert"
+          data-testid="dashboard-sync-alert"
+          className={`rounded-xl border px-4 py-3 flex items-center justify-between gap-3 flex-wrap text-xs ${
+            workspaceLoadState === 'failed'
+              ? 'bg-red-50 border-red-200 text-red-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle
+              size={16}
+              className={workspaceLoadState === 'failed' ? 'text-red-600 shrink-0' : 'text-amber-600 shrink-0'}
+            />
+            <div>
+              <span className="font-bold">
+                {workspaceLoadState === 'failed'
+                  ? 'Operational dashboard data could not be loaded.'
+                  : 'Some workspace data sections failed to sync.'}
+              </span>{' '}
+              <span>
+                {syncError || 'Unavailable cards are shown as "—" instead of zero until sync succeeds.'}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isRefreshing}
+            onClick={() => void retryWorkspaceLoad()}
+            className="px-3 py-1.5 rounded-lg bg-white border border-current/25 font-semibold flex items-center gap-1.5 hover:bg-white/80 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
+            <span>{isRefreshing ? 'Retrying…' : 'Retry Sync'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Key Executive Metrics Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <SummaryCard
           title="Today's Sales"
-          value={`₹${todayRevenue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
-          subtext={`${todaySales.length} bills generated today`}
+          value={kpis.todaySalesValue}
+          subtext={kpis.todaySalesSubtext}
           icon={<Wallet size={16} />}
+          alert={kpis.todaySalesUnavailable}
+          alertColor="amber"
           onClick={() => onNavigate('sales')}
         />
         <SummaryCard
           title="Monthly Sales (MTD)"
-          value={`₹${monthRevenue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`}
-          subtext={`${monthSales.length} total orders this month`}
+          value={kpis.monthlySalesValue}
+          subtext={kpis.monthlySalesSubtext}
           icon={<TrendingUp size={16} />}
+          alert={kpis.monthlySalesUnavailable}
+          alertColor="amber"
           onClick={() => onNavigate('sales')}
         />
         <SummaryCard
           title="Pending Approvals"
-          value={pendingApprovals}
-          subtext="Production & discrepancy reviews"
+          value={kpis.pendingApprovalsValue}
+          subtext={kpis.pendingApprovalsSubtext}
           icon={<CheckCircle2 size={16} />}
-          alert={pendingApprovals > 0}
+          alert={kpis.pendingApprovalsUnavailable || kpis.pendingApprovalsCount > 0}
           alertColor="amber"
           onClick={() => onNavigate('approvals')}
         />
         <SummaryCard
           title="Expenses to Review"
-          value={pendingExpenses}
-          subtext="Staff claims awaiting approval"
+          value={kpis.pendingExpensesValue}
+          subtext={kpis.pendingExpensesSubtext}
           icon={<Receipt size={16} />}
-          alert={pendingExpenses > 0}
+          alert={kpis.pendingExpensesUnavailable || kpis.pendingExpensesCount > 0}
           alertColor="amber"
           onClick={() => onNavigate('expenses')}
         />
@@ -789,30 +1060,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <SummaryCard
           title="Stock SKUs"
-          value={safeStockItems.length}
-          subtext="Warehouse stock items"
+          value={kpis.stockSkusValue}
+          subtext={kpis.stockSkusSubtext}
           icon={<Boxes size={16} />}
+          alert={kpis.stockSkusUnavailable}
+          alertColor="amber"
           onClick={() => onNavigate('stock')}
         />
         <SummaryCard
           title="Active Products"
-          value={safeProducts.length}
-          subtext="Approved master catalog"
+          value={kpis.activeProductsValue}
+          subtext={kpis.activeProductsSubtext}
           icon={<Factory size={16} />}
+          alert={kpis.activeProductsUnavailable}
+          alertColor="amber"
           onClick={() => onNavigate('products')}
         />
         <SummaryCard
           title="Customers"
-          value={safeCustomers.length}
-          subtext="Active retail & wholesale stores"
+          value={kpis.customersValue}
+          subtext={kpis.customersSubtext}
           icon={<Users size={16} />}
+          alert={kpis.customersUnavailable}
+          alertColor="amber"
           onClick={() => onNavigate('customers')}
         />
         <SummaryCard
           title="General Ledger"
-          value="100% Balanced"
-          subtext="Double-entry journal integrity"
+          value={kpis.generalLedgerValue}
+          subtext={kpis.generalLedgerSubtext}
           icon={<Scale size={16} />}
+          alert={kpis.generalLedgerAlert}
+          alertColor={kpis.generalLedgerAlertColor}
           onClick={() => onNavigate('accounting')}
         />
       </div>

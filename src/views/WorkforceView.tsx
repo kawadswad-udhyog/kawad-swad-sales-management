@@ -10,6 +10,7 @@ import {
 } from '../services/api';
 import { resolveCanonical12Role } from '../utils/permissions';
 import { UnknownOutcomeBanner } from '../components/common/UnknownOutcomeBanner';
+import { StorageWriteLockNotice } from '../components/common/StorageWriteLockNotice';
 import {
   useUnknownOutcomeGuard,
   shouldBlockDraftNonceReset,
@@ -106,7 +107,8 @@ async function parseApiFetchJson(
 }
 
 export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeePortal }) => {
-  const { currentUser, users, createUser } = useStore();
+  const { currentUser, users, createUser, persistentWritesEnabled, isGoogleSheetsConnected, storageInitStatus } = useStore();
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
   const token = getAuthToken();
   const [activeTab, setActiveTab] = useState<WorkforceTab>('overview');
   const [isLoading, setIsLoading] = useState(false);
@@ -161,6 +163,7 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
     fingerprintMismatchError,
     verifyPayloadMatchesLock,
   } = useUnknownOutcomeGuard('workforce_view');
+  const isWriteDisabled = isOutcomeLocked || isStorageWriteLocked;
   const [pendingUnknownAction, setPendingUnknownAction] = useState<
     | { type: 'bulk_att' }
     | { type: 'work_entry' }
@@ -263,6 +266,10 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
   }, [labourList]);
 
   const handleSaveBulkAttendance = async (allowSameNonceRecoveryRetry = false) => {
+    if (isStorageWriteLocked) {
+      setActionError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || isLoading) return;
     if (isOutcomeLocked && !allowSameNonceRecoveryRetry) {
       setActionError(UNKNOWN_OUTCOME_MSG);
@@ -352,6 +359,10 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
   const [workNotes, setWorkNotes] = useState('');
 
   const executeSaveWorkEntry = async (allowSameNonceRecoveryRetry = false) => {
+    if (isStorageWriteLocked) {
+      setActionError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isAuditor || isLoading) return;
     if (isOutcomeLocked && !allowSameNonceRecoveryRetry) {
       setActionError(UNKNOWN_OUTCOME_MSG);
@@ -441,6 +452,10 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
   const [calcMonth, setCalcMonth] = useState(new Date().toISOString().slice(0, 7));
 
   const handleCalculatePayroll = async (allowSameNonceRecoveryRetry = false) => {
+    if (isStorageWriteLocked) {
+      setActionError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (!isOwner || isAuditor || isLoading) return;
     if (isOutcomeLocked && !allowSameNonceRecoveryRetry) {
       setActionError(UNKNOWN_OUTCOME_MSG);
@@ -515,6 +530,10 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
   };
 
   const handleApprovePayroll = async (runId: string, allowSameNonceRecoveryRetry = false) => {
+    if (isStorageWriteLocked) {
+      setActionError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (!isOwner || isAuditor || isLoading || approvingRunId) return;
     if (isOutcomeLocked && !allowSameNonceRecoveryRetry) {
       setActionError(UNKNOWN_OUTCOME_MSG);
@@ -610,6 +629,10 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
   const [disburseNotes, setDisburseNotes] = useState('');
 
   const executeRecordPayment = async (allowSameNonceRecoveryRetry = false) => {
+    if (isStorageWriteLocked) {
+      setActionError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (!isOwner || isAuditor || !selectedDisburseItem || isLoading) return;
     if (isOutcomeLocked && !allowSameNonceRecoveryRetry) {
       setActionError(UNKNOWN_OUTCOME_MSG);
@@ -765,6 +788,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
       </div>
 
       {/* Notifications */}
+      {isStorageWriteLocked && (
+        <StorageWriteLockNotice storageInitStatus={storageInitStatus} />
+      )}
       <UnknownOutcomeBanner
         outcome={unknownOutcome}
         fingerprintMismatchError={fingerprintMismatchError}
@@ -879,11 +905,13 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
               </div>
               <div className="flex items-center gap-2">
                 <button
+                  disabled={isWriteDisabled}
                   onClick={() => {
+                    if (isWriteDisabled) return;
                     setActiveTab('payroll');
                     setShowCalcPayrollModal(true);
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Coins size={15} />
                   <span>Run Monthly Payroll</span>
@@ -913,8 +941,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
               {isOwner && (
                 <button
                   type="button"
-                  onClick={() => setShowAddEmployeeModal(true)}
-                  className="px-3.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                  disabled={isWriteDisabled}
+                  onClick={() => { if (!isWriteDisabled) setShowAddEmployeeModal(true); }}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <UserPlus size={14} />
                   <span>Register Staff</span>
@@ -988,8 +1017,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 m-0">Permanent Factory & Packaging Labour Master</h2>
             <button
-              onClick={() => setShowAddLabourModal(true)}
-              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              disabled={isWriteDisabled}
+              onClick={() => { if (!isWriteDisabled) setShowAddLabourModal(true); }}
+              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus size={15} />
               <span>Register Labour Worker</span>
@@ -1039,9 +1069,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
       {activeTab === 'labour_attendance' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 space-y-4">
           <fieldset
-            disabled={isOutcomeLocked}
+            disabled={isWriteDisabled}
             data-tx-form-locked={isOutcomeLocked ? 'true' : 'false'}
-            style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: isOutcomeLocked ? 0.72 : 1 }}
+            style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: isWriteDisabled ? 0.72 : 1 }}
             className="space-y-4"
           >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
@@ -1157,11 +1187,11 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
           <div className="pt-3 border-t border-slate-100 flex justify-end">
             <button
               onClick={() => handleSaveBulkAttendance(false)}
-              disabled={isLoading || isOutcomeLocked}
-              className="px-6 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              disabled={isLoading || isWriteDisabled}
+              className="px-6 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <CheckCircle2 size={15} />
-              <span>{isOutcomeLocked ? 'Locked — Check Status Above' : isLoading ? 'Saving…' : 'Save Attendance Records'}</span>
+              <span>{isStorageWriteLocked ? 'Storage Locked' : isOutcomeLocked ? 'Locked — Check Status Above' : isLoading ? 'Saving…' : 'Save Attendance Records'}</span>
             </button>
           </div>
           </fieldset>
@@ -1174,8 +1204,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 m-0">Team Tasks & Deliverable Tracking</h2>
             <button
-              onClick={() => setShowAssignTaskModal(true)}
-              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              disabled={isWriteDisabled}
+              onClick={() => { if (!isWriteDisabled) setShowAssignTaskModal(true); }}
+              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus size={15} />
               <span>Assign New Task</span>
@@ -1240,8 +1271,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                       <td className="py-3 px-4 text-center">
                         {task.status === 'SUBMITTED' && (
                           <button
-                            onClick={() => setReviewTaskTarget(task)}
-                            className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] cursor-pointer"
+                            disabled={isWriteDisabled}
+                            onClick={() => { if (!isWriteDisabled) setReviewTaskTarget(task); }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             Review
                           </button>
@@ -1262,8 +1294,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 m-0">Freelancer Contracts & Milestones</h2>
             <button
-              onClick={() => setShowCreateProjectModal(true)}
-              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              disabled={isWriteDisabled}
+              onClick={() => { if (!isWriteDisabled) setShowCreateProjectModal(true); }}
+              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus size={15} />
               <span>Create Project</span>
@@ -1291,11 +1324,13 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                       Budget: ₹{Number(proj.total_budget || 0).toLocaleString('en-IN')}
                     </span>
                     <button
+                      disabled={isWriteDisabled}
                       onClick={() => {
+                        if (isWriteDisabled) return;
                         setSelectedProjectId(proj.project_id);
                         setShowAddMilestoneModal(true);
                       }}
-                      className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       + Milestone
                     </button>
@@ -1326,16 +1361,17 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                       <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between">
                         {ms.status === 'SUBMITTED' ? (
                           <button
-                            onClick={() => setReviewMilestoneTarget(ms)}
-                            className="px-2 py-0.5 rounded bg-emerald-700 text-white font-bold text-[10px] cursor-pointer"
+                            disabled={isWriteDisabled}
+                            onClick={() => { if (!isWriteDisabled) setReviewMilestoneTarget(ms); }}
+                            className="px-2 py-0.5 rounded bg-emerald-700 text-white font-bold text-[10px] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             Review & Sign-Off
                           </button>
                         ) : ms.status === 'APPROVED' ? (
                           <button
-                            disabled={isOutcomeLocked}
+                            disabled={isWriteDisabled}
                             onClick={() => {
-                              if (shouldBlockDraftNonceReset(unknownOutcome)) return;
+                              if (isWriteDisabled || shouldBlockDraftNonceReset(unknownOutcome)) return;
                               setDisburseNonce('');
                               setSelectedDisburseItem({
                                 id: ms.milestone_id,
@@ -1346,7 +1382,7 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                               });
                               setShowDisburseModal(true);
                             }}
-                            className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-[10px] cursor-pointer"
+                            className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-[10px] cursor-pointer"
                           >
                             Disburse Payment
                           </button>
@@ -1369,12 +1405,12 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900 m-0">Monthly Payroll Runs & Ledger Postings</h2>
             <button
-              disabled={isOutcomeLocked}
+              disabled={isWriteDisabled}
               onClick={() => {
-                if (isOutcomeLocked) return;
+                if (isWriteDisabled) return;
                 setShowCalcPayrollModal(true);
               }}
-              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <Coins size={15} />
               <span>Calculate New Run</span>
@@ -1425,11 +1461,11 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                       {run.status !== 'APPROVED' && isOwner && (
                         <button
                           onClick={() => {
-                            if (isOutcomeLocked) return;
+                            if (isWriteDisabled) return;
                             setApproveRunTargetId(run.payroll_run_id);
                           }}
-                          disabled={isLoading || isOutcomeLocked || Boolean(approvingRunId)}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold text-xs cursor-pointer"
+                          disabled={isLoading || isWriteDisabled || Boolean(approvingRunId)}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs cursor-pointer"
                         >
                           {approvingRunId === run.payroll_run_id ? 'Approving...' : 'Approve'}
                         </button>
@@ -1498,9 +1534,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                         <td className="py-2 px-3 text-center">
                           {item.payment_status !== 'PAID' ? (
                             <button
-                              disabled={isOutcomeLocked}
+                              disabled={isWriteDisabled}
                               onClick={() => {
-                                if (shouldBlockDraftNonceReset(unknownOutcome)) return;
+                                if (isWriteDisabled || shouldBlockDraftNonceReset(unknownOutcome)) return;
                                 setDisburseNonce('');
                                 setSelectedDisburseItem({
                                   id: item.item_id,
@@ -1511,7 +1547,7 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                                 });
                                 setShowDisburseModal(true);
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-bold text-[11px] cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-[11px] cursor-pointer"
                             >
                               Disburse
                             </button>
@@ -1638,6 +1674,7 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
       {/* MODAL: Register Labour Worker */}
       {showAddLabourModal && (
         <AddLabourModal
+          isWriteDisabled={isWriteDisabled}
           onClose={() => setShowAddLabourModal(false)}
           onSuccess={(msg) => {
             setShowAddLabourModal(false);
@@ -1651,6 +1688,7 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
       {showAssignTaskModal && (
         <AssignTaskModal
           employees={employees}
+          isWriteDisabled={isWriteDisabled}
           onClose={() => setShowAssignTaskModal(false)}
           onSuccess={(msg) => {
             setShowAssignTaskModal(false);
@@ -1664,6 +1702,7 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
       {showCreateProjectModal && (
         <CreateProjectModal
           employees={employees}
+          isWriteDisabled={isWriteDisabled}
           onClose={() => setShowCreateProjectModal(false)}
           onSuccess={(msg) => {
             setShowCreateProjectModal(false);
@@ -1677,6 +1716,7 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
       {showAddMilestoneModal && (
         <AddMilestoneModal
           projectId={selectedProjectId}
+          isWriteDisabled={isWriteDisabled}
           onClose={() => setShowAddMilestoneModal(false)}
           onSuccess={(msg) => {
             setShowAddMilestoneModal(false);
@@ -1692,6 +1732,10 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
           existingUsers={users || []}
           onClose={() => setShowAddEmployeeModal(false)}
           onSubmit={async (payload) => {
+            if (isStorageWriteLocked) {
+              setActionError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+              return false;
+            }
             const res = await createUser(payload);
             if (res) {
               await loadEmployees();
@@ -1736,9 +1780,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                   label="Cancel"
                 />
                 <SaveButton
-                  label={isOutcomeLocked ? 'Locked — Check Status Above' : 'Calculate Draft Payroll'}
+                  label={isStorageWriteLocked ? 'Storage Locked' : isOutcomeLocked ? 'Locked — Check Status Above' : 'Calculate Draft Payroll'}
                   isLoading={isLoading}
-                  disabled={isOutcomeLocked}
+                  disabled={isWriteDisabled}
                 />
               </FormActions>
             }
@@ -1808,9 +1852,9 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
                   label="Cancel"
                 />
                 <SaveButton
-                  label={isOutcomeLocked ? 'Locked — Check Status Above' : 'Confirm & Generate Slip'}
+                  label={isStorageWriteLocked ? 'Storage Locked' : isOutcomeLocked ? 'Locked — Check Status Above' : 'Confirm & Generate Slip'}
                   isLoading={isLoading}
-                  disabled={isOutcomeLocked}
+                  disabled={isWriteDisabled}
                 />
               </FormActions>
             }
@@ -1886,6 +1930,7 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
       {reviewTaskTarget && (
         <ReviewTaskModal
           task={reviewTaskTarget}
+          isWriteDisabled={isWriteDisabled}
           onClose={() => setReviewTaskTarget(null)}
           onSuccess={(msg) => {
             setReviewTaskTarget(null);
@@ -1925,11 +1970,11 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
               </button>
               <button
                 type="button"
-                disabled={isLoading || isOutcomeLocked || Boolean(approvingRunId)}
+                disabled={isLoading || isWriteDisabled || Boolean(approvingRunId)}
                 onClick={() => handleApprovePayroll(approveRunTargetId, false)}
-                className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {isOutcomeLocked ? 'Locked — Check Status' : approvingRunId === approveRunTargetId ? 'Approving...' : 'Confirm Approval'}
+                {isStorageWriteLocked ? 'Storage Locked' : isOutcomeLocked ? 'Locked — Check Status' : approvingRunId === approveRunTargetId ? 'Approving...' : 'Confirm Approval'}
               </button>
             </div>
           </div>
@@ -1940,7 +1985,8 @@ export const WorkforceView: React.FC<WorkforceViewProps> = ({ onPreviewEmployeeP
 };
 
 // Sub-components: Add Labour Modal
-const AddLabourModal: React.FC<{ onClose: () => void; onSuccess: (msg: string) => void }> = ({
+const AddLabourModal: React.FC<{ isWriteDisabled: boolean; onClose: () => void; onSuccess: (msg: string) => void }> = ({
+  isWriteDisabled,
   onClose,
   onSuccess,
 }) => {
@@ -1956,6 +2002,10 @@ const AddLabourModal: React.FC<{ onClose: () => void; onSuccess: (msg: string) =
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isWriteDisabled) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isSubmitting) return;
     if (!fullName.trim()) return setError('Worker full name is required.');
     const activeNonce = submitNonce || createSubmissionNonce('WF-LAB');
@@ -2010,8 +2060,9 @@ const AddLabourModal: React.FC<{ onClose: () => void; onSuccess: (msg: string) =
           <FormActions
             onCancel={onClose}
             cancelLabel="Cancel"
-            saveLabel="Register Worker"
+            saveLabel={isWriteDisabled ? 'Storage Locked' : 'Register Worker'}
             isLoading={isSubmitting}
+            disabled={isWriteDisabled}
           />
         }
       >
@@ -2088,9 +2139,10 @@ const AddLabourModal: React.FC<{ onClose: () => void; onSuccess: (msg: string) =
 // Sub-components: Assign Task Modal
 const AssignTaskModal: React.FC<{
   employees: any[];
+  isWriteDisabled: boolean;
   onClose: () => void;
   onSuccess: (msg: string) => void;
-}> = ({ employees, onClose, onSuccess }) => {
+}> = ({ employees, isWriteDisabled, onClose, onSuccess }) => {
   const token = getAuthToken();
   const [assigneeId, setAssigneeId] = useState(employees[0]?.user_id || '');
   const [title, setTitle] = useState('');
@@ -2103,6 +2155,10 @@ const AssignTaskModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isWriteDisabled) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isSubmitting) return;
     if (!title.trim()) return setError('Task title is required.');
     const activeNonce = submitNonce || createSubmissionNonce('WF-TASK');
@@ -2210,8 +2266,9 @@ const AssignTaskModal: React.FC<{
         <FormActions>
           <CancelButton onClick={onClose} />
           <SaveButton
-            label={isSubmitting ? 'Assigning…' : 'Assign Task'}
+            label={isWriteDisabled ? 'Storage Locked' : isSubmitting ? 'Assigning…' : 'Assign Task'}
             isLoading={isSubmitting}
+            disabled={isWriteDisabled}
             variant="primary"
           />
         </FormActions>
@@ -2223,9 +2280,10 @@ const AssignTaskModal: React.FC<{
 // Sub-components: Review Task Modal
 const ReviewTaskModal: React.FC<{
   task: any;
+  isWriteDisabled: boolean;
   onClose: () => void;
   onSuccess: (msg: string) => void;
-}> = ({ task, onClose, onSuccess }) => {
+}> = ({ task, isWriteDisabled, onClose, onSuccess }) => {
   const [status, setStatus] = useState('APPROVED');
   const [reviewNotes, setReviewNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -2234,6 +2292,10 @@ const ReviewTaskModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isWriteDisabled) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isSubmitting) return;
     const activeNonce = submitNonce || createSubmissionNonce('WF-REV');
     if (!submitNonce) setSubmitNonce(activeNonce);
@@ -2319,8 +2381,9 @@ const ReviewTaskModal: React.FC<{
         <FormActions>
           <CancelButton onClick={onClose} />
           <SaveButton
-            label={isSubmitting ? 'Saving…' : 'Submit Decision'}
+            label={isWriteDisabled ? 'Storage Locked' : isSubmitting ? 'Saving…' : 'Submit Decision'}
             isLoading={isSubmitting}
+            disabled={isWriteDisabled}
             variant="primary"
           />
         </FormActions>
@@ -2332,9 +2395,10 @@ const ReviewTaskModal: React.FC<{
 // Sub-components: Create Project Modal
 const CreateProjectModal: React.FC<{
   employees: any[];
+  isWriteDisabled: boolean;
   onClose: () => void;
   onSuccess: (msg: string) => void;
-}> = ({ employees, onClose, onSuccess }) => {
+}> = ({ employees, isWriteDisabled, onClose, onSuccess }) => {
   const [freelancerId, setFreelancerId] = useState(employees[0]?.user_id || '');
   const [title, setTitle] = useState('');
   const [budget, setBudget] = useState('');
@@ -2345,6 +2409,10 @@ const CreateProjectModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isWriteDisabled) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isSubmitting) return;
     const activeNonce = submitNonce || createSubmissionNonce('WF-PROJ');
     if (!submitNonce) setSubmitNonce(activeNonce);
@@ -2439,8 +2507,9 @@ const CreateProjectModal: React.FC<{
         <FormActions>
           <CancelButton onClick={onClose} />
           <SaveButton
-            label={isSubmitting ? 'Creating…' : 'Create Project'}
+            label={isWriteDisabled ? 'Storage Locked' : isSubmitting ? 'Creating…' : 'Create Project'}
             isLoading={isSubmitting}
+            disabled={isWriteDisabled}
             variant="primary"
           />
         </FormActions>
@@ -2452,9 +2521,10 @@ const CreateProjectModal: React.FC<{
 // Sub-components: Add Milestone Modal
 const AddMilestoneModal: React.FC<{
   projectId: string;
+  isWriteDisabled: boolean;
   onClose: () => void;
   onSuccess: (msg: string) => void;
-}> = ({ projectId, onClose, onSuccess }) => {
+}> = ({ projectId, isWriteDisabled, onClose, onSuccess }) => {
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
   const [dueDate, setDueDate] = useState('');
@@ -2464,6 +2534,10 @@ const AddMilestoneModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isWriteDisabled) {
+      setError('Persistent Storage Locked: Google Sheets is currently disconnected or initializing.');
+      return;
+    }
     if (isSubmitting) return;
     const activeNonce = submitNonce || createSubmissionNonce('WF-MS');
     if (!submitNonce) setSubmitNonce(activeNonce);
@@ -2546,8 +2620,9 @@ const AddMilestoneModal: React.FC<{
         <FormActions>
           <CancelButton onClick={onClose} />
           <SaveButton
-            label={isSubmitting ? 'Adding…' : 'Add Milestone'}
+            label={isWriteDisabled ? 'Storage Locked' : isSubmitting ? 'Adding…' : 'Add Milestone'}
             isLoading={isSubmitting}
+            disabled={isWriteDisabled}
             variant="primary"
           />
         </FormActions>

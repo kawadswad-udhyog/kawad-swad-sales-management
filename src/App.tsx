@@ -71,8 +71,10 @@ const MainAppContent: React.FC = () => {
   const {
     currentUser,
     syncError,
+    workspaceLoadState,
     clearSyncError,
     refreshData,
+    retryWorkspaceLoad,
     isLoading,
     isRefreshing,
     isBackendConnected,
@@ -382,23 +384,41 @@ const MainAppContent: React.FC = () => {
         return null;
       })()}
 
-      {syncError && isBackendConnected && isGoogleSheetsConnected && persistentWritesEnabled && (
-        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-between text-xs text-amber-800">
+      {syncError && isBackendConnected && (
+        <div
+          role="alert"
+          data-testid="workspace-sync-banner"
+          className={`border-b px-4 py-2 flex items-center justify-between text-xs gap-2 flex-wrap ${
+            workspaceLoadState === 'failed'
+              ? 'bg-red-50 border-red-200 text-red-900'
+              : 'bg-amber-50 border-amber-200 text-amber-800'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            <AlertCircle size={15} className="text-amber-600 shrink-0" />
-            <span><strong>Sync Warning:</strong> {syncError}</span>
+            <AlertCircle
+              size={15}
+              className={workspaceLoadState === 'failed' ? 'text-red-600 shrink-0' : 'text-amber-600 shrink-0'}
+            />
+            <span>
+              <strong>{workspaceLoadState === 'failed' ? 'Workspace Sync Failed:' : 'Sync Warning:'}</strong>{' '}
+              {syncError}
+            </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
-              disabled={isRefreshing}
-              onClick={() => refreshData()}
-              className="text-xs font-semibold text-amber-800 hover:underline"
+              type="button"
+              disabled={isRefreshing || workspaceLoadState === 'loading'}
+              onClick={() => void retryWorkspaceLoad()}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-current/25 text-xs font-semibold hover:bg-white/80 cursor-pointer disabled:opacity-50"
             >
-              Retry
+              <RefreshCw size={12} className={isRefreshing || workspaceLoadState === 'loading' ? 'animate-spin' : ''} />
+              <span>{isRefreshing || workspaceLoadState === 'loading' ? 'Retrying…' : 'Retry'}</span>
             </button>
             <button
+              type="button"
               onClick={clearSyncError}
-              className="p-1 text-amber-600 hover:text-amber-900"
+              aria-label="Dismiss sync notice"
+              className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
             >
               <X size={14} />
             </button>

@@ -3,6 +3,7 @@ import { useStore } from '../context/StoreContext';
 import { User, UserRole, ApprovalRequest, ReconciliationReport } from '../types';
 import { apiRequest, createSubmissionNonce, extractUnknownOutcomeInfo, isUnknownOutcomeError } from '../services/api';
 import { UnknownOutcomeBanner } from '../components/common/UnknownOutcomeBanner';
+import { StorageWriteLockNotice } from '../components/common/StorageWriteLockNotice';
 import { shouldBlockDraftNonceReset, useUnknownOutcomeGuard } from '../utils/unknownOutcomeLock';
 
 export const UsersView: React.FC = () => {
@@ -16,7 +17,12 @@ export const UsersView: React.FC = () => {
     approvalRequests,
     decideApprovalRequest,
     cancelApprovalRequest,
+    persistentWritesEnabled,
+    isGoogleSheetsConnected,
+    storageInitStatus,
   } = useStore();
+
+  const isStorageWriteLocked = !persistentWritesEnabled || !isGoogleSheetsConnected;
 
   const currentRoleUpper = String(currentUser?.role || '').toUpperCase();
   const isOwner = ['OWNER', 'OWNER_ADMIN', 'ADMIN'].includes(currentRoleUpper);
@@ -75,6 +81,7 @@ export const UsersView: React.FC = () => {
     lockWithUnknownOutcome,
     clearAfterVerifiedResolution,
   } = useUnknownOutcomeGuard('users_view');
+  const isWriteDisabled = isOutcomeLocked || isStorageWriteLocked;
 
   const clearActionNonce = (key: string, force = false) => {
     if (!force && shouldBlockDraftNonceReset(unknownOutcome)) return;
@@ -100,6 +107,10 @@ export const UsersView: React.FC = () => {
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Cannot create user while Google Sheets is disconnected or initializing.', error: true });
+      return;
+    }
     if (isOutcomeLocked) return;
     setNotice(null);
 
@@ -167,7 +178,7 @@ export const UsersView: React.FC = () => {
   };
 
   const handleOpenEdit = (u: User) => {
-    if (isOutcomeLocked) return;
+    if (isWriteDisabled) return;
     if (!shouldBlockDraftNonceReset(unknownOutcome)) {
       setEditUserNonce(null);
     }
@@ -181,6 +192,10 @@ export const UsersView: React.FC = () => {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Cannot update employee while Google Sheets is disconnected or initializing.', error: true });
+      return;
+    }
     if (!editingUser || isOutcomeLocked) return;
     setNotice(null);
     const activeNonce = editUserNonce || createSubmissionNonce('USREDIT');
@@ -221,6 +236,10 @@ export const UsersView: React.FC = () => {
   };
 
   const handleToggleStatus = async (u: User) => {
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Cannot change user status while Google Sheets is disconnected or initializing.', error: true });
+      return;
+    }
     if (isSubmitting || isOutcomeLocked) return;
     const nextState = !u.active;
     const actionWord = nextState ? 'reactivate' : 'deactivate';
@@ -258,6 +277,10 @@ export const UsersView: React.FC = () => {
 
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Cannot reset password while Google Sheets is disconnected or initializing.', error: true });
+      return;
+    }
     if (!pwResetUser || isOutcomeLocked) return;
     setNotice(null);
 
@@ -297,6 +320,10 @@ export const UsersView: React.FC = () => {
   };
 
   const handleApprove = async (req: ApprovalRequest) => {
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Cannot approve request while Google Sheets is disconnected or initializing.', error: true });
+      return;
+    }
     if (isOutcomeLocked) return;
     setNotice(null);
     const key = `approve:${req.request_id}`;
@@ -326,6 +353,10 @@ export const UsersView: React.FC = () => {
 
   const handleRejectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Cannot reject request while Google Sheets is disconnected or initializing.', error: true });
+      return;
+    }
     if (!rejectingRequest || isOutcomeLocked) return;
     setNotice(null);
 
@@ -355,6 +386,10 @@ export const UsersView: React.FC = () => {
   };
 
   const handleCancelRequest = async (reqId: string) => {
+    if (isStorageWriteLocked) {
+      setNotice({ msg: 'Persistent Storage Locked: Cannot cancel request while Google Sheets is disconnected or initializing.', error: true });
+      return;
+    }
     if (isSubmitting || isOutcomeLocked) return;
     setNotice(null);
     const key = `cancel:${reqId}`;
@@ -468,6 +503,8 @@ export const UsersView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {isStorageWriteLocked && <StorageWriteLockNotice storageInitStatus={storageInitStatus} className="mb-4" />}
 
       <UnknownOutcomeBanner
         outcome={unknownOutcome}
@@ -619,8 +656,10 @@ export const UsersView: React.FC = () => {
               </label>
 
               <div style={{ gridColumn: 'span 2', marginTop: '6px' }}>
-                <button type="submit" disabled={isSubmitting}>
-                  {isSubmitting
+                <button type="submit" disabled={isSubmitting || isWriteDisabled}>
+                  {isStorageWriteLocked
+                    ? 'Storage Locked'
+                    : isSubmitting
                     ? 'Processing…'
                     : isOwner
                     ? 'Create Employee Account'
@@ -709,7 +748,8 @@ export const UsersView: React.FC = () => {
                               <button
                                 type="button"
                                 className="secondary"
-                                style={{ padding: '3px 8px', fontSize: '0.75rem' }}
+                                disabled={isWriteDisabled}
+                                style={{ padding: '3px 8px', fontSize: '0.75rem', opacity: isWriteDisabled ? 0.5 : 1 }}
                                 onClick={() => handleOpenEdit(u)}
                                 title={isOwner ? 'Edit employee' : 'Request employee edit'}
                               >
@@ -719,12 +759,17 @@ export const UsersView: React.FC = () => {
                               <button
                                 type="button"
                                 className="secondary"
+                                disabled={isWriteDisabled}
                                 style={{
                                   padding: '3px 8px',
                                   fontSize: '0.75rem',
                                   color: u.active ? '#b91c1c' : '#15803d',
+                                  opacity: isWriteDisabled ? 0.5 : 1,
                                 }}
-                                onClick={() => setStatusConfirmUser(u)}
+                                onClick={() => {
+                                  if (isWriteDisabled) return;
+                                  setStatusConfirmUser(u);
+                                }}
                                 title={isOwner ? (u.active ? 'Deactivate account & revoke sessions' : 'Reactivate account') : 'Request status change'}
                               >
                                 {u.active ? (isOwner ? '🚫 Deactivate' : 'Req Deactivate') : (isOwner ? '✅ Reactivate' : 'Req Reactivate')}
@@ -733,8 +778,10 @@ export const UsersView: React.FC = () => {
                               <button
                                 type="button"
                                 className="secondary"
-                                style={{ padding: '3px 8px', fontSize: '0.75rem' }}
+                                disabled={isWriteDisabled}
+                                style={{ padding: '3px 8px', fontSize: '0.75rem', opacity: isWriteDisabled ? 0.5 : 1 }}
                                 onClick={() => {
+                                  if (isWriteDisabled) return;
                                   setPwResetUser(u);
                                   setNewPassword('');
                                 }}
@@ -830,7 +877,8 @@ export const UsersView: React.FC = () => {
                             <div style={{ display: 'flex', gap: '6px' }}>
                               <button
                                 type="button"
-                                style={{ padding: '4px 10px', fontSize: '0.75rem', background: '#15803d' }}
+                                disabled={isWriteDisabled}
+                                style={{ padding: '4px 10px', fontSize: '0.75rem', background: '#15803d', opacity: isWriteDisabled ? 0.5 : 1 }}
                                 onClick={() => handleApprove(req)}
                               >
                                 ✓ Approve &amp; Execute
@@ -839,8 +887,10 @@ export const UsersView: React.FC = () => {
                               <button
                                 type="button"
                                 className="secondary"
-                                style={{ padding: '4px 10px', fontSize: '0.75rem', color: '#b91c1c' }}
+                                disabled={isWriteDisabled}
+                                style={{ padding: '4px 10px', fontSize: '0.75rem', color: '#b91c1c', opacity: isWriteDisabled ? 0.5 : 1 }}
                                 onClick={() => {
+                                  if (isWriteDisabled) return;
                                   setRejectingRequest(req);
                                   setRejectReason('');
                                 }}
@@ -852,8 +902,12 @@ export const UsersView: React.FC = () => {
                             <button
                               type="button"
                               className="secondary"
-                              style={{ padding: '4px 10px', fontSize: '0.75rem', color: '#b91c1c' }}
-                              onClick={() => setCancelConfirmReqId(req.request_id)}
+                              disabled={isWriteDisabled}
+                              style={{ padding: '4px 10px', fontSize: '0.75rem', color: '#b91c1c', opacity: isWriteDisabled ? 0.5 : 1 }}
+                              onClick={() => {
+                                if (isWriteDisabled) return;
+                                setCancelConfirmReqId(req.request_id);
+                              }}
                             >
                               Cancel Request
                             </button>
@@ -1123,8 +1177,8 @@ export const UsersView: React.FC = () => {
               </label>
 
               <div className="actions" style={{ marginTop: '16px' }}>
-                <button type="submit" disabled={isSubmitting}>
-                  {isSubmitting ? 'Saving…' : isOwner ? 'Save Changes' : 'Submit for Owner Approval'}
+                <button type="submit" disabled={isSubmitting || isWriteDisabled}>
+                  {isStorageWriteLocked ? 'Storage Locked' : isSubmitting ? 'Saving…' : isOwner ? 'Save Changes' : 'Submit for Owner Approval'}
                 </button>
                 <button type="button" className="secondary" onClick={() => setEditingUser(null)}>
                   Cancel
@@ -1161,8 +1215,8 @@ export const UsersView: React.FC = () => {
                 </label>
 
                 <div className="actions" style={{ marginTop: '16px' }}>
-                  <button type="submit" disabled={isSubmitting || newPassword.length < 8}>
-                    {isSubmitting ? 'Processing…' : 'Reset Password & Revoke Sessions'}
+                  <button type="submit" disabled={isSubmitting || isWriteDisabled || newPassword.length < 8}>
+                    {isStorageWriteLocked ? 'Storage Locked' : isSubmitting ? 'Processing…' : 'Reset Password & Revoke Sessions'}
                   </button>
                   <button type="button" className="secondary" onClick={() => setPwResetUser(null)}>
                     Cancel
@@ -1175,8 +1229,8 @@ export const UsersView: React.FC = () => {
                   🔒 <strong>Policy Note:</strong> A request will be routed to the Owner to reset credentials for <strong>{pwResetUser.full_name}</strong>. Personal Assistants do not issue or view employee passwords.
                 </div>
                 <div className="actions">
-                  <button type="submit" disabled={isSubmitting}>
-                    {isSubmitting ? 'Submitting…' : 'Submit Reset Request to Owner'}
+                  <button type="submit" disabled={isSubmitting || isWriteDisabled}>
+                    {isStorageWriteLocked ? 'Storage Locked' : isSubmitting ? 'Submitting…' : 'Submit Reset Request to Owner'}
                   </button>
                   <button type="button" className="secondary" onClick={() => setPwResetUser(null)}>
                     Cancel
@@ -1205,8 +1259,8 @@ export const UsersView: React.FC = () => {
               </label>
 
               <div className="actions" style={{ marginTop: '16px' }}>
-                <button type="submit" style={{ background: '#b91c1c' }}>
-                  Confirm Rejection
+                <button type="submit" disabled={isWriteDisabled} style={{ background: '#b91c1c', opacity: isWriteDisabled ? 0.5 : 1 }}>
+                  {isStorageWriteLocked ? 'Storage Locked' : 'Confirm Rejection'}
                 </button>
                 <button type="button" className="secondary" onClick={() => setRejectingRequest(null)}>
                   Cancel
@@ -1230,11 +1284,11 @@ export const UsersView: React.FC = () => {
             <div className="actions">
               <button
                 type="button"
-                disabled={isSubmitting}
-                style={{ background: statusConfirmUser.active ? '#b91c1c' : '#15803d' }}
+                disabled={isSubmitting || isWriteDisabled}
+                style={{ background: statusConfirmUser.active ? '#b91c1c' : '#15803d', opacity: isWriteDisabled ? 0.5 : 1 }}
                 onClick={() => handleToggleStatus(statusConfirmUser)}
               >
-                {isSubmitting ? 'Processing…' : statusConfirmUser.active ? 'Confirm Deactivate' : 'Confirm Reactivate'}
+                {isStorageWriteLocked ? 'Storage Locked' : isSubmitting ? 'Processing…' : statusConfirmUser.active ? 'Confirm Deactivate' : 'Confirm Reactivate'}
               </button>
               <button type="button" className="secondary" disabled={isSubmitting} onClick={() => setStatusConfirmUser(null)}>
                 Cancel
@@ -1255,11 +1309,11 @@ export const UsersView: React.FC = () => {
             <div className="actions">
               <button
                 type="button"
-                disabled={isSubmitting}
-                style={{ background: '#b91c1c' }}
+                disabled={isSubmitting || isWriteDisabled}
+                style={{ background: '#b91c1c', opacity: isWriteDisabled ? 0.5 : 1 }}
                 onClick={() => handleCancelRequest(cancelConfirmReqId)}
               >
-                {isSubmitting ? 'Cancelling…' : 'Confirm Cancel Request'}
+                {isStorageWriteLocked ? 'Storage Locked' : isSubmitting ? 'Cancelling…' : 'Confirm Cancel Request'}
               </button>
               <button type="button" className="secondary" disabled={isSubmitting} onClick={() => setCancelConfirmReqId(null)}>
                 Keep Request
