@@ -286,10 +286,17 @@ class TestDiagnosticQuotaCachingAndSecurity(unittest.TestCase):
 
         db.is_connected = True
         db.spreadsheet = MockBatchSpreadsheet()
-        pub_ok = health_check()
-        self.assertEqual(pub_ok["status"], "ok")
-        self.assertTrue(pub_ok["google_sheets_connected"])
-        self.assertTrue(pub_ok["persistent_writes_enabled"])
+        with patch("app.apps_script_bridge.apps_script_bridge.is_configured", return_value=False):
+            pub_unconfigured = health_check()
+            self.assertEqual(pub_unconfigured["status"], "ok")
+            self.assertTrue(pub_unconfigured["google_sheets_connected"])
+            self.assertFalse(pub_unconfigured["persistent_writes_enabled"])
+
+        with patch("app.apps_script_bridge.apps_script_bridge.is_configured", return_value=True):
+            pub_ok = health_check()
+            self.assertEqual(pub_ok["status"], "ok")
+            self.assertTrue(pub_ok["google_sheets_connected"])
+            self.assertTrue(pub_ok["persistent_writes_enabled"])
 
     def test_protected_health_diagnostics_require_owner_or_pa_and_redact_secrets(self):
         """Detailed health, reconnect, verify-tabs, and schema-compatibility require Owner/PA and redact secrets."""

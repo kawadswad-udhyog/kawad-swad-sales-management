@@ -1093,15 +1093,35 @@ export function extractUnknownOutcomeInfo(
   };
 }
 
+export type StorageInitStatus = 'not_started' | 'initializing' | 'connected' | 'failed';
+export type HealthErrorKind = 'timeout' | 'network' | 'http' | null;
+
+export function normalizeStorageInitStatus(
+  value: unknown,
+  fallback: StorageInitStatus = 'not_started'
+): StorageInitStatus {
+  if (
+    value === 'not_started' ||
+    value === 'initializing' ||
+    value === 'connected' ||
+    value === 'failed'
+  ) {
+    return value;
+  }
+  return fallback;
+}
+
 export interface BackendHealthResponse {
   status: string;
   google_sheets_connected: boolean;
   persistent_writes_enabled: boolean;
+  storage_init_status?: StorageInitStatus;
   apps_script_bridge_configured?: boolean;
   spreadsheet_id_configured?: boolean;
   service_account_configured?: boolean;
   last_connection_error?: string | null;
   allow_in_memory_fallback?: boolean;
+  health_error_kind?: HealthErrorKind;
   backend?: {
     status: string;
     service: string;
@@ -1111,6 +1131,7 @@ export interface BackendHealthResponse {
     status: string;
     connected: boolean;
     persistent_writes_enabled: boolean;
+    init_status?: StorageInitStatus;
     message: string;
   };
   required_sheets?: {
@@ -1766,9 +1787,14 @@ export async function apiRequest<T = unknown>(path: string, options: ApiRequestO
             }
           );
         }
-        throw new Error(
-          'Unable to reach backend API server. Service is offline or unreachable.'
-        );
+        const reachErr = new Error(
+          err.name === 'AbortError'
+            ? `Request timed out after ${timeoutMs / 1000}s waiting for backend API server.`
+            : 'Unable to reach backend API server. Service is offline or unreachable.'
+        ) as Error & { isTimeout?: boolean; isNetworkError?: boolean };
+        reachErr.isTimeout = err.name === 'AbortError';
+        reachErr.isNetworkError = err.name !== 'AbortError';
+        throw reachErr;
       }
       throw err;
     }
@@ -1778,46 +1804,80 @@ export async function apiRequest<T = unknown>(path: string, options: ApiRequestO
   }
 }
 
+export function normalizeBackendHealthResponse(res: BackendHealthResponse): BackendHealthResponse {
+  const sheetsConnected = res.google_sheets_connected === true;
+  const persistentWrites = res.persistent_writes_enabled === true && sheetsConnected;
+  const fallbackInitStatus: StorageInitStatus = sheetsConnected
+    ? 'connected'
+    : res.status === 'storage_disconnected'
+    ? 'failed'
+    : 'not_started';
+  const initStatus = normalizeStorageInitStatus(
+    res.storage_init_status ?? res.google_sheets?.init_status,
+    fallbackInitStatus
+  );
+
+  return {
+    ...res,
+    google_sheets_connected: sheetsConnected,
+    persistent_writes_enabled: persistentWrites,
+    storage_init_status: initStatus,
+    health_error_kind: res.health_error_kind ?? null,
+  };
+}
+
 /**
  * Resilient, probe-safe health check that never throws unhandled errors to the UI or console.
  */
-export async function fetchBackendHealth(): Promise<BackendHealthResponse> {
+export async function fetchBackendHealth(options?: { timeoutMs?: number }): Promise<BackendHealthResponse> {
+  const timeoutMs = options?.timeoutMs ?? 15000;
   try {
     const res = await apiRequest<BackendHealthResponse>('/api/health', {
-      timeoutMs: 8000,
+      timeoutMs,
       silent: true,
     });
-    return res;
+    return normalizeBackendHealthResponse(res);
   } catch (err: unknown) {
+    let effectiveErr: unknown = err;
     if (err instanceof ApiHttpError && err.status === 404 && !err.isRenderNoServer) {
       try {
         const alt = await apiRequest<BackendHealthResponse>('/health', {
-          timeoutMs: 8000,
+          timeoutMs,
           silent: true,
         });
-        return alt;
-      } catch {
-        // Fall through to standby state below
+        return normalizeBackendHealthResponse(alt);
+      } catch (altErr: unknown) {
+        effectiveErr = altErr;
       }
     }
 
-    const isNoServer = err instanceof ApiHttpError && err.isRenderNoServer;
+    const isNoServer = effectiveErr instanceof ApiHttpError && effectiveErr.isRenderNoServer;
+    const isHttp = effectiveErr instanceof ApiHttpError;
+    const isTimeout = Boolean(
+      (effectiveErr as { isTimeout?: boolean } | null)?.isTimeout ||
+        (effectiveErr instanceof Error &&
+          (effectiveErr.name === 'AbortError' || /timed?\s*out/i.test(effectiveErr.message)))
+    );
+    const errorKind: HealthErrorKind = isTimeout ? 'timeout' : isHttp ? 'http' : 'network';
+
     const msg = isNoServer
       ? 'Render backend is offline or unreachable (x-render-routing: no-server). Fail-closed lock active.'
-      : err instanceof Error
-      ? err.message
+      : effectiveErr instanceof Error
+      ? effectiveErr.message
       : 'Backend unreachable. Fail-closed lock active.';
 
     return {
-      status: 'unreachable',
+      status: isTimeout ? 'timeout' : 'unreachable',
       google_sheets_connected: false,
       persistent_writes_enabled: false,
+      storage_init_status: 'not_started',
+      health_error_kind: errorKind,
       spreadsheet_id_configured: false,
       service_account_configured: false,
       last_connection_error: msg,
       allow_in_memory_fallback: false,
       backend: {
-        status: 'UNREACHABLE',
+        status: isTimeout ? 'TIMEOUT' : 'UNREACHABLE',
         service: 'kawad-swad-erp-api',
         version: '2.1.0',
       },
@@ -1825,7 +1885,10 @@ export async function fetchBackendHealth(): Promise<BackendHealthResponse> {
         status: 'DISCONNECTED',
         connected: false,
         persistent_writes_enabled: false,
-        message: 'Backend or Google Sheets unavailable. All governed writes are blocked (fail closed).',
+        init_status: 'not_started',
+        message: isTimeout
+          ? 'Backend health check timed out while service may be waking up. All governed writes remain locked (fail closed).'
+          : 'Backend or Google Sheets unavailable. All governed writes are blocked (fail closed).',
       },
       required_sheets: {
         status: 'UNAVAILABLE',

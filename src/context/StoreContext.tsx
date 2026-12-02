@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   User,
   Product,
@@ -30,9 +30,272 @@ import {
   fetchOwnerBootstrapStatus,
   submitOwnerBootstrap,
   createSubmissionNonce,
+  normalizeStorageInitStatus,
+  BackendHealthResponse,
+  HealthErrorKind,
+  StorageInitStatus,
   OwnerBootstrapStatus,
   OwnerBootstrapResponse,
 } from '../services/api';
+
+export const HEALTH_POLL_INTERVAL_MS = 3000;
+export const HEALTH_POLL_MAX_WINDOW_MS = 54000;
+
+export interface HealthCheckSummary {
+  backendConnected: boolean;
+  sheetsConnected: boolean;
+  persistentWrites: boolean;
+  storageInitStatus: StorageInitStatus;
+  storageStatus: StorageStatus;
+  appsScriptBridgeConfigured?: boolean;
+  healthErrorKind?: HealthErrorKind;
+  error?: string;
+}
+
+export function deriveHealthStateFromResponse(res: BackendHealthResponse): HealthCheckSummary {
+  const backendStatus = String(res.backend?.status || '').toUpperCase();
+  const isBackendReachable =
+    backendStatus === 'CONNECTED' ||
+    (backendStatus !== 'UNREACHABLE' &&
+      backendStatus !== 'TIMEOUT' &&
+      (res.status === 'ok' || res.status === 'storage_disconnected'));
+
+  const sheetsConnected = Boolean(isBackendReachable && res.google_sheets_connected === true);
+  const persistentWrites = Boolean(
+    isBackendReachable && sheetsConnected && res.persistent_writes_enabled === true
+  );
+  const fallbackInitStatus: StorageInitStatus = sheetsConnected
+    ? 'connected'
+    : isBackendReachable
+    ? 'failed'
+    : 'not_started';
+  const storageInitStatus = normalizeStorageInitStatus(
+    res.storage_init_status ?? res.google_sheets?.init_status,
+    fallbackInitStatus
+  );
+
+  let storageStatus: StorageStatus;
+  if (!isBackendReachable) {
+    storageStatus = 'BACKEND_UNAVAILABLE';
+  } else if (!sheetsConnected || !persistentWrites) {
+    storageStatus = 'SHEETS_DISCONNECTED';
+  } else {
+    storageStatus = 'ONLINE';
+  }
+
+  return {
+    backendConnected: isBackendReachable,
+    sheetsConnected,
+    persistentWrites,
+    storageInitStatus,
+    storageStatus,
+    appsScriptBridgeConfigured:
+      typeof res.apps_script_bridge_configured === 'boolean'
+        ? res.apps_script_bridge_configured
+        : undefined,
+    healthErrorKind: res.health_error_kind ?? null,
+    error: res.last_connection_error || undefined,
+  };
+}
+
+export interface CapabilitiesStorageSnapshot {
+  isGoogleSheetsConnected: boolean;
+  persistentWritesEnabled: boolean;
+  appsScriptBridgeConfigured: boolean;
+  storageInitStatus: StorageInitStatus;
+  storageStatus: StorageStatus;
+}
+
+export function applyCapabilitiesToStorageState(
+  caps: ErpCapabilitiesPayload & { storage_init_status?: StorageInitStatus },
+  current: CapabilitiesStorageSnapshot
+): CapabilitiesStorageSnapshot {
+  const appsScriptBridgeConfigured = Boolean(caps.apps_script_bridge_configured);
+  const isGoogleSheetsConnected =
+    typeof caps.google_sheets_connected === 'boolean'
+      ? caps.google_sheets_connected
+      : current.isGoogleSheetsConnected;
+  const persistentWritesEnabled =
+    typeof caps.persistent_writes_enabled === 'boolean'
+      ? Boolean(caps.persistent_writes_enabled && isGoogleSheetsConnected && appsScriptBridgeConfigured)
+      : current.persistentWritesEnabled;
+
+  const storageInitStatus = caps.storage_init_status
+    ? normalizeStorageInitStatus(
+        caps.storage_init_status,
+        isGoogleSheetsConnected ? 'connected' : current.storageInitStatus
+      )
+    : isGoogleSheetsConnected
+    ? 'connected'
+    : current.storageInitStatus;
+
+  let storageStatus = current.storageStatus;
+  if (!isGoogleSheetsConnected || !persistentWritesEnabled) {
+    storageStatus = 'SHEETS_DISCONNECTED';
+  } else if (current.storageStatus !== 'PARTIAL_SYNC') {
+    storageStatus = 'ONLINE';
+  }
+
+  return {
+    isGoogleSheetsConnected,
+    persistentWritesEnabled,
+    appsScriptBridgeConfigured,
+    storageInitStatus,
+    storageStatus,
+  };
+}
+
+export interface BoundedHealthPollerOptions {
+  fetchHealth: () => Promise<BackendHealthResponse>;
+  onHealthResult: (summary: HealthCheckSummary, raw: BackendHealthResponse) => void;
+  intervalMs?: number;
+  maxWindowMs?: number;
+  now?: () => number;
+  scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  cancelTimer?: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+export interface BoundedHealthPoller {
+  runCheck: (options?: { resetPollWindow?: boolean }) => Promise<HealthCheckSummary>;
+  reconcileAfterAuthenticatedSuccess: () => Promise<HealthCheckSummary | null>;
+  syncExternalReadiness: (snapshot: Partial<HealthCheckSummary>) => void;
+  stopPolling: () => void;
+  dispose: () => void;
+  isPolling: () => boolean;
+  getLastSummary: () => HealthCheckSummary;
+}
+
+export function createBoundedHealthPoller(options: BoundedHealthPollerOptions): BoundedHealthPoller {
+  const intervalMs = options.intervalMs ?? HEALTH_POLL_INTERVAL_MS;
+  const maxWindowMs = options.maxWindowMs ?? HEALTH_POLL_MAX_WINDOW_MS;
+  const now = options.now ?? (() => Date.now());
+  const scheduleTimer = options.scheduleTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const cancelTimer = options.cancelTimer ?? ((id) => clearTimeout(id));
+
+  let disposed = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let pollWindowStart: number | null = null;
+  let inFlight: Promise<HealthCheckSummary> | null = null;
+  let lastSummary: HealthCheckSummary = {
+    backendConnected: false,
+    sheetsConnected: false,
+    persistentWrites: false,
+    storageInitStatus: 'not_started',
+    storageStatus: 'UNKNOWN',
+    healthErrorKind: null,
+  };
+
+  const clearScheduledTimer = () => {
+    if (timerId !== null) {
+      cancelTimer(timerId);
+      timerId = null;
+    }
+  };
+
+  const stopPolling = () => {
+    clearScheduledTimer();
+    pollWindowStart = null;
+  };
+
+  const runCheck = (runOpts?: { resetPollWindow?: boolean }): Promise<HealthCheckSummary> => {
+    if (disposed) {
+      return Promise.resolve(lastSummary);
+    }
+    if (inFlight) {
+      return inFlight;
+    }
+
+    clearScheduledTimer();
+    if (runOpts?.resetPollWindow) {
+      pollWindowStart = null;
+    }
+
+    const requestPromise = (async (): Promise<HealthCheckSummary> => {
+      const raw = await options.fetchHealth();
+      const summary = deriveHealthStateFromResponse(raw);
+      if (disposed) {
+        return summary;
+      }
+      lastSummary = summary;
+      options.onHealthResult(summary, raw);
+
+      const shouldPoll = summary.backendConnected && summary.storageInitStatus === 'initializing';
+      if (shouldPoll) {
+        const currentNow = now();
+        if (pollWindowStart === null) {
+          pollWindowStart = currentNow;
+        }
+        const elapsed = currentNow - pollWindowStart;
+        if (elapsed + intervalMs <= maxWindowMs) {
+          timerId = scheduleTimer(() => {
+            timerId = null;
+            if (!disposed) {
+              void runCheck();
+            }
+          }, intervalMs);
+        } else {
+          // Bounded polling window exhausted — stop polling without infinite retries.
+          pollWindowStart = null;
+        }
+      } else {
+        // Stop polling immediately on connected, failed, unreachable/timeout, or not_started.
+        pollWindowStart = null;
+      }
+
+      return summary;
+    })();
+
+    const tracked = requestPromise.finally(() => {
+      if (inFlight === tracked) {
+        inFlight = null;
+      }
+    });
+    inFlight = tracked;
+
+    return tracked;
+  };
+
+  const reconcileAfterAuthenticatedSuccess = (): Promise<HealthCheckSummary | null> => {
+    if (disposed) {
+      return Promise.resolve(null);
+    }
+    if (
+      lastSummary.backendConnected &&
+      lastSummary.sheetsConnected &&
+      lastSummary.persistentWrites &&
+      lastSummary.storageInitStatus === 'connected'
+    ) {
+      return Promise.resolve(lastSummary);
+    }
+    return runCheck({ resetPollWindow: true });
+  };
+
+  const syncExternalReadiness = (snapshot: Partial<HealthCheckSummary>) => {
+    if (disposed) return;
+    lastSummary = {
+      ...lastSummary,
+      ...snapshot,
+    };
+    if (lastSummary.storageInitStatus === 'connected' || lastSummary.storageInitStatus === 'failed') {
+      stopPolling();
+    }
+  };
+
+  const dispose = () => {
+    disposed = true;
+    stopPolling();
+  };
+
+  return {
+    runCheck,
+    reconcileAfterAuthenticatedSuccess,
+    syncExternalReadiness,
+    stopPolling,
+    dispose,
+    isPolling: () => timerId !== null,
+    getLastSummary: () => lastSummary,
+  };
+}
 
 export interface CompanyStockItem {
   product_id: string;
@@ -225,6 +488,7 @@ export interface StoreContextType {
   auditLogs: AuditLog[];
   syncError: string | null;
   storageStatus: StorageStatus;
+  storageInitStatus: StorageInitStatus;
   capabilities: ErpCapabilitiesPayload | null;
   refreshCapabilities: () => Promise<void>;
   clearSyncError: () => void;
@@ -234,7 +498,7 @@ export interface StoreContextType {
   persistentWritesEnabled: boolean;
   appsScriptBridgeConfigured: boolean;
   connectionError: string | null;
-  checkHealth: () => Promise<{ backendConnected: boolean; sheetsConnected: boolean; persistentWrites: boolean; error?: string }>;
+  checkHealth: () => Promise<{ backendConnected: boolean; sheetsConnected: boolean; persistentWrites: boolean; storageInitStatus?: StorageInitStatus; error?: string }>;
   reconnectGoogleSheets: () => Promise<{ success: boolean; message: string }>;
   verifyGoogleSheetsTabs: () => Promise<{ connected: boolean; all_tabs_accessible: boolean; error?: string; tabs?: Record<string, any> }>;
   bootstrapStatus: OwnerBootstrapStatus | null;
@@ -291,12 +555,56 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [stockDiscrepancies, setStockDiscrepancies] = useState<any[]>([]);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [storageStatus, setStorageStatus] = useState<StorageStatus>('UNKNOWN');
+  const [storageInitStatus, setStorageInitStatus] = useState<StorageInitStatus>('not_started');
   const [capabilities, setCapabilities] = useState<ErpCapabilitiesPayload | null>(null);
   const [isGoogleSheetsConnected, setIsGoogleSheetsConnected] = useState<boolean>(false);
   const [persistentWritesEnabled, setPersistentWritesEnabled] = useState<boolean>(false);
   const [appsScriptBridgeConfigured, setAppsScriptBridgeConfigured] = useState<boolean>(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [bootstrapStatus, setBootstrapStatus] = useState<OwnerBootstrapStatus | null>(null);
+
+  const storageStateRef = useRef<CapabilitiesStorageSnapshot>({
+    isGoogleSheetsConnected: false,
+    persistentWritesEnabled: false,
+    appsScriptBridgeConfigured: false,
+    storageInitStatus: 'not_started',
+    storageStatus: 'UNKNOWN',
+  });
+  storageStateRef.current = {
+    isGoogleSheetsConnected,
+    persistentWritesEnabled,
+    appsScriptBridgeConfigured,
+    storageInitStatus,
+    storageStatus,
+  };
+
+  const healthPollerRef = useRef<BoundedHealthPoller | null>(null);
+  if (!healthPollerRef.current) {
+    healthPollerRef.current = createBoundedHealthPoller({
+      fetchHealth: () => fetchBackendHealth(),
+      onHealthResult: (summary, raw) => {
+        setIsBackendConnected(summary.backendConnected);
+        setIsGoogleSheetsConnected(summary.sheetsConnected);
+        setPersistentWritesEnabled(summary.persistentWrites);
+        setStorageInitStatus(summary.storageInitStatus);
+        if (typeof summary.appsScriptBridgeConfigured === 'boolean') {
+          setAppsScriptBridgeConfigured(summary.appsScriptBridgeConfigured);
+        }
+        setConnectionError(raw.last_connection_error || null);
+        setStorageStatus((prev) =>
+          summary.storageStatus === 'ONLINE' && prev === 'PARTIAL_SYNC'
+            ? 'PARTIAL_SYNC'
+            : summary.storageStatus
+        );
+      },
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      healthPollerRef.current?.dispose();
+    };
+  }, []);
 
   const clearSyncError = () => setSyncError(null);
 
@@ -326,7 +634,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       const caps = await fetchV2Capabilities();
       setCapabilities(caps);
-      setAppsScriptBridgeConfigured(Boolean(caps.apps_script_bridge_configured));
+      const next = applyCapabilitiesToStorageState(
+        caps as ErpCapabilitiesPayload & { storage_init_status?: StorageInitStatus },
+        storageStateRef.current
+      );
+      setAppsScriptBridgeConfigured(next.appsScriptBridgeConfigured);
+      setIsGoogleSheetsConnected(next.isGoogleSheetsConnected);
+      setPersistentWritesEnabled(next.persistentWritesEnabled);
+      setStorageInitStatus(next.storageInitStatus);
+      setStorageStatus(next.storageStatus);
+      healthPollerRef.current?.syncExternalReadiness({
+        backendConnected: true,
+        sheetsConnected: next.isGoogleSheetsConnected,
+        persistentWrites: next.persistentWritesEnabled,
+        appsScriptBridgeConfigured: next.appsScriptBridgeConfigured,
+        storageInitStatus: next.storageInitStatus,
+        storageStatus: next.storageStatus,
+      });
     } catch {
       // Non-fatal if user role or backend unavailable
     }
@@ -336,32 +660,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     backendConnected: boolean;
     sheetsConnected: boolean;
     persistentWrites: boolean;
+    storageInitStatus?: StorageInitStatus;
     error?: string;
   }> => {
-    const res = await fetchBackendHealth();
-    const isOnline = res.status === 'ok' || res.backend?.status === 'CONNECTED';
-    const sheetsOk = res.google_sheets_connected ?? false;
-    const writesOk = res.persistent_writes_enabled ?? false;
-    setIsBackendConnected(isOnline);
-    setIsGoogleSheetsConnected(sheetsOk);
-    setPersistentWritesEnabled(writesOk);
-    if (typeof res.apps_script_bridge_configured === 'boolean') {
-      setAppsScriptBridgeConfigured(res.apps_script_bridge_configured);
-    }
-    setConnectionError(res.last_connection_error || null);
-    if (!isOnline) {
-      setStorageStatus('BACKEND_UNAVAILABLE');
-    } else if (!sheetsOk || !writesOk) {
-      setStorageStatus('SHEETS_DISCONNECTED');
-    } else {
-      setStorageStatus('ONLINE');
-    }
+    const summary = await healthPollerRef.current!.runCheck({ resetPollWindow: true });
     return {
-      backendConnected: isOnline,
-      sheetsConnected: sheetsOk,
-      persistentWrites: writesOk,
-      error: res.last_connection_error || undefined,
+      backendConnected: summary.backendConnected,
+      sheetsConnected: summary.sheetsConnected,
+      persistentWrites: summary.persistentWrites,
+      storageInitStatus: summary.storageInitStatus,
+      error: summary.error,
     };
+  }, []);
+
+  const reconcileHealthAfterAuthSuccess = useCallback(async () => {
+    await healthPollerRef.current?.reconcileAfterAuthenticatedSuccess();
   }, []);
 
   const reconnectGoogleSheets = useCallback(async (): Promise<{ success: boolean; message: string }> => {
@@ -370,13 +683,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         success: boolean;
         google_sheets_connected: boolean;
         persistent_writes_enabled: boolean;
+        storage_init_status?: StorageInitStatus;
+        apps_script_bridge_configured?: boolean;
         message: string;
         error?: string;
       }>('/api/health/reconnect', { method: 'POST', timeoutMs: 40000 });
+      const sheetsConnected = res.google_sheets_connected === true;
+      const persistentWrites = Boolean(res.persistent_writes_enabled === true && sheetsConnected);
+      const nextInitStatus = normalizeStorageInitStatus(
+        res.storage_init_status,
+        sheetsConnected ? 'connected' : 'failed'
+      );
+      const nextStorageStatus: StorageStatus =
+        sheetsConnected && persistentWrites ? 'ONLINE' : 'SHEETS_DISCONNECTED';
+
       setIsBackendConnected(true);
-      setIsGoogleSheetsConnected(res.google_sheets_connected ?? false);
-      setPersistentWritesEnabled(res.persistent_writes_enabled ?? false);
+      setIsGoogleSheetsConnected(sheetsConnected);
+      setPersistentWritesEnabled(persistentWrites);
+      setStorageInitStatus(nextInitStatus);
+      setStorageStatus(nextStorageStatus);
+      if (typeof res.apps_script_bridge_configured === 'boolean') {
+        setAppsScriptBridgeConfigured(res.apps_script_bridge_configured);
+      }
       setConnectionError(res.error || null);
+      healthPollerRef.current?.syncExternalReadiness({
+        backendConnected: true,
+        sheetsConnected,
+        persistentWrites,
+        storageInitStatus: nextInitStatus,
+        storageStatus: nextStorageStatus,
+        appsScriptBridgeConfigured:
+          typeof res.apps_script_bridge_configured === 'boolean'
+            ? res.apps_script_bridge_configured
+            : undefined,
+      });
       if (res.success) {
         setSyncError(null);
       }
@@ -633,9 +973,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setIsBackendConnected(true);
     setSyncError(null);
     setIsRefreshing(true);
-    void Promise.all([loadInitialData(authoritativeRole), refreshCapabilities()]).finally(() =>
-      setIsRefreshing(false)
-    );
+    void Promise.all([
+      loadInitialData(authoritativeRole),
+      refreshCapabilities(),
+      reconcileHealthAfterAuthSuccess(),
+    ]).finally(() => setIsRefreshing(false));
   };
 
   // Load all live records from FastAPI backend
@@ -754,10 +1096,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       setIsBackendConnected(true);
+      void reconcileHealthAfterAuthSuccess();
     } catch (err) {
       console.warn('Backend live sync notice:', err);
     }
-  }, [currentUser?.role]);
+  }, [currentUser?.role, reconcileHealthAfterAuthSuccess]);
 
   const refreshDashboardMetrics = useCallback(async () => {
     try {
@@ -838,9 +1181,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsBackendConnected(true);
         setSyncError(null);
         setIsRefreshing(true);
-        void Promise.all([loadInitialData(authoritativeRole), refreshCapabilities()]).finally(() =>
-          setIsRefreshing(false)
-        );
+        void Promise.all([
+          loadInitialData(authoritativeRole),
+          refreshCapabilities(),
+          reconcileHealthAfterAuthSuccess(),
+        ]).finally(() => setIsRefreshing(false));
       } catch (e: unknown) {
         console.warn('Session verification warning:', e);
         const msg = e instanceof Error ? e.message.toLowerCase() : '';
@@ -879,7 +1224,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     checkSession();
     checkHealth();
-  }, [loadInitialData, checkHealth, clearBusinessState, refreshCapabilities]);
+  }, [loadInitialData, checkHealth, clearBusinessState, refreshCapabilities, reconcileHealthAfterAuthSuccess]);
 
   const refreshData = async () => {
     setIsRefreshing(true);
@@ -1703,6 +2048,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         auditLogs,
         syncError,
         storageStatus,
+        storageInitStatus,
         capabilities,
         refreshCapabilities,
         clearSyncError,

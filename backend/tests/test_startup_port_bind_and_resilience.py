@@ -638,6 +638,9 @@ server.serve_forever()
         })
         env["TRANSACTION_DB_PATH"] = os.path.join(pers_coord_dir, "tx_coord.db")
         env["SALES_INSTANCE_COUNT"] = "1"
+        env["SALES_APPS_SCRIPT_ENABLED"] = "true"
+        env["SALES_APPS_SCRIPT_WEBAPP_URL"] = "https://script.google.com/macros/s/test-startup-deploy/exec"
+        env["SALES_APPS_SCRIPT_SHARED_SECRET"] = "b" * 40
 
         t0 = time.monotonic()
         proc = subprocess.Popen(
@@ -806,6 +809,9 @@ uvicorn.run("main:app", host="0.0.0.0", port={port}, log_level="warning")
         env["WEB_CONCURRENCY"] = "1"
         env["SALES_INSTANCE_COUNT"] = "1"
         env["TRANSACTION_DB_PATH"] = os.path.join(pers_coord_dir, "tx_coord.db")
+        env["SALES_APPS_SCRIPT_ENABLED"] = "true"
+        env["SALES_APPS_SCRIPT_WEBAPP_URL"] = "https://script.google.com/macros/s/test-startup-deploy/exec"
+        env["SALES_APPS_SCRIPT_SHARED_SECRET"] = "b" * 40
 
         t0 = time.monotonic()
         proc = subprocess.Popen(

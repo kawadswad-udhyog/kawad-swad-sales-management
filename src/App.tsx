@@ -1,11 +1,42 @@
 import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { useStore, StoreProvider } from './context/StoreContext';
+import { StorageInitStatus } from './services/api';
 import { Header } from './components/Header';
 import { Navigation, ViewType } from './components/Navigation';
 import { LoginModal } from './components/LoginModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WorkspaceId, WORKSPACES, getWorkspaceForRole } from './utils/workspaces';
 import { AlertTriangle, AlertCircle, RefreshCw, X, ShieldAlert } from 'lucide-react';
+
+export type StorageBannerMode =
+  | 'NONE'
+  | 'BACKEND_UNAVAILABLE'
+  | 'INITIALIZING_SHEETS'
+  | 'STORAGE_LOCKED_DISCONNECTED'
+  | 'BRIDGE_PENDING';
+
+export function resolveStorageBannerMode(params: {
+  isBackendConnected: boolean;
+  isGoogleSheetsConnected: boolean;
+  persistentWritesEnabled: boolean;
+  storageInitStatus: StorageInitStatus;
+  appsScriptBridgeConfigured: boolean;
+}): StorageBannerMode {
+  if (!params.isBackendConnected) {
+    return 'BACKEND_UNAVAILABLE';
+  }
+  if (!params.isGoogleSheetsConnected) {
+    return params.storageInitStatus === 'initializing'
+      ? 'INITIALIZING_SHEETS'
+      : 'STORAGE_LOCKED_DISCONNECTED';
+  }
+  if (!params.persistentWritesEnabled) {
+    return !params.appsScriptBridgeConfigured
+      ? 'BRIDGE_PENDING'
+      : 'STORAGE_LOCKED_DISCONNECTED';
+  }
+  return 'NONE';
+}
 
 const DashboardView = lazy(() => import('./views/DashboardView').then((m) => ({ default: m.DashboardView })));
 const ProductsView = lazy(() => import('./views/ProductsView').then((m) => ({ default: m.ProductsView })));
@@ -47,6 +78,7 @@ const MainAppContent: React.FC = () => {
     isBackendConnected,
     isGoogleSheetsConnected,
     persistentWritesEnabled,
+    storageInitStatus,
     appsScriptBridgeConfigured,
     capabilities,
     connectionError,
@@ -248,73 +280,107 @@ const MainAppContent: React.FC = () => {
       />
 
       {/* Critical Status Banners */}
-      {!isBackendConnected && (
-        <div className="bg-amber-900 text-amber-50 px-4 py-2.5 flex items-center justify-between text-xs flex-wrap gap-2 border-b border-amber-700">
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={16} className="text-amber-300 shrink-0" />
-            <div>
-              <span className="font-bold">Backend API Unavailable (Fail-Closed Mode):</span> Cannot reach authoritative backend service right now.
-              <span className="text-amber-200 ml-1.5 hidden sm:inline">
-                Operations are locked with zero local mock persistence.
-                {connectionError ? ` (${connectionError})` : ''}
-              </span>
-            </div>
-          </div>
-          <button
-            disabled={isRefreshing}
-            onClick={() => refreshData()}
-            className="flex items-center gap-1.5 px-3 py-1 rounded bg-amber-700 hover:bg-amber-600 font-semibold text-xs transition-colors shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
-            <span>{isRefreshing ? 'Connecting…' : 'Retry Connection'}</span>
-          </button>
-        </div>
-      )}
+      {(() => {
+        const bannerMode = resolveStorageBannerMode({
+          isBackendConnected,
+          isGoogleSheetsConnected,
+          persistentWritesEnabled,
+          storageInitStatus,
+          appsScriptBridgeConfigured,
+        });
 
-      {isBackendConnected && (!isGoogleSheetsConnected || !persistentWritesEnabled) && (
-        <div className="bg-red-900 text-red-50 px-4 py-2.5 flex items-center justify-between text-xs flex-wrap gap-2 border-b border-red-700">
-          <div className="flex items-center gap-2">
-            <ShieldAlert size={16} className="text-red-300 shrink-0" />
-            <div>
-              <span className="font-bold">Persistent Storage Locked:</span> Google Sheets is currently disconnected from the backend.
-              <span className="text-red-200 ml-1.5 hidden sm:inline">
-                New sales, production approvals, and payment writes are paused to prevent silent data loss.
-              </span>
+        if (bannerMode === 'BACKEND_UNAVAILABLE') {
+          return (
+            <div className="bg-amber-900 text-amber-50 px-4 py-2.5 flex items-center justify-between text-xs flex-wrap gap-2 border-b border-amber-700">
+              <div className="flex items-center gap-2">
+                <AlertTriangle size={16} className="text-amber-300 shrink-0" />
+                <div>
+                  <span className="font-bold">Backend API Unavailable (Fail-Closed Mode):</span> Cannot reach authoritative backend service right now.
+                  <span className="text-amber-200 ml-1.5 hidden sm:inline">
+                    Operations are locked with zero local mock persistence.
+                    {connectionError ? ` (${connectionError})` : ''}
+                  </span>
+                </div>
+              </div>
+              <button
+                disabled={isRefreshing}
+                onClick={() => refreshData()}
+                className="flex items-center gap-1.5 px-3 py-1 rounded bg-amber-700 hover:bg-amber-600 font-semibold text-xs transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
+                <span>{isRefreshing ? 'Connecting…' : 'Retry Connection'}</span>
+              </button>
             </div>
-          </div>
-          {['OWNER', 'OWNER_ADMIN', 'ADMIN', 'PA', 'PERSONAL_ASSISTANT'].includes(role) && (
-            <button
-              disabled={isReconnecting}
-              onClick={async () => {
-                setIsReconnecting(true);
-                try {
-                  const res = await reconnectGoogleSheets();
-                  if (res.success) {
-                    await refreshData();
-                  }
-                } finally {
-                  setIsReconnecting(false);
-                }
-              }}
-              className="flex items-center gap-1.5 px-3 py-1 rounded bg-red-700 hover:bg-red-600 font-semibold text-xs transition-colors shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw size={13} className={isReconnecting ? 'animate-spin' : ''} />
-              <span>{isReconnecting ? 'Reconnecting…' : 'Reconnect Sheets'}</span>
-            </button>
-          )}
-        </div>
-      )}
+          );
+        }
 
-      {isBackendConnected && isGoogleSheetsConnected && persistentWritesEnabled && capabilities && !appsScriptBridgeConfigured && (
-        <div className="bg-amber-800 text-amber-50 px-4 py-2 flex items-center justify-between text-xs flex-wrap gap-2 border-b border-amber-700">
-          <div className="flex items-center gap-2">
-            <ShieldAlert size={15} className="text-amber-300 shrink-0" />
-            <div>
-              <span className="font-bold">Apps Script Gateway Pending (BLOCKED_PENDING_OWNER_SETUP):</span> Reads from Google Sheets remain active; all governed mutations fail closed until <code className="font-mono">SALES_APPS_SCRIPT_ENABLED</code>, <code className="font-mono">SALES_APPS_SCRIPT_WEBAPP_URL</code> &amp; <code className="font-mono">SALES_APPS_SCRIPT_SHARED_SECRET</code> are configured.
+        if (bannerMode === 'INITIALIZING_SHEETS') {
+          return (
+            <div className="bg-amber-800 text-amber-50 px-4 py-2.5 flex items-center justify-between text-xs flex-wrap gap-2 border-b border-amber-700">
+              <div className="flex items-center gap-2">
+                <RefreshCw size={15} className="text-amber-200 shrink-0 animate-spin" />
+                <div>
+                  <span className="font-bold">Connecting to Google Sheets storage…</span>
+                  <span className="text-amber-200 ml-1.5 hidden sm:inline">
+                    Verifying persistent storage readiness. Governed writes remain temporarily locked until confirmed.
+                  </span>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+        }
+
+        if (bannerMode === 'STORAGE_LOCKED_DISCONNECTED') {
+          return (
+            <div className="bg-red-900 text-red-50 px-4 py-2.5 flex items-center justify-between text-xs flex-wrap gap-2 border-b border-red-700">
+              <div className="flex items-center gap-2">
+                <ShieldAlert size={16} className="text-red-300 shrink-0" />
+                <div>
+                  <span className="font-bold">Persistent Storage Locked:</span> Google Sheets is currently disconnected from the backend.
+                  <span className="text-red-200 ml-1.5 hidden sm:inline">
+                    New sales, production approvals, and payment writes are paused to prevent silent data loss.
+                  </span>
+                </div>
+              </div>
+              {['OWNER', 'OWNER_ADMIN', 'ADMIN', 'PA', 'PERSONAL_ASSISTANT'].includes(role) && (
+                <button
+                  disabled={isReconnecting}
+                  onClick={async () => {
+                    setIsReconnecting(true);
+                    try {
+                      const res = await reconnectGoogleSheets();
+                      if (res.success) {
+                        await refreshData();
+                      }
+                    } finally {
+                      setIsReconnecting(false);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1 rounded bg-red-700 hover:bg-red-600 font-semibold text-xs transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw size={13} className={isReconnecting ? 'animate-spin' : ''} />
+                  <span>{isReconnecting ? 'Reconnecting…' : 'Reconnect Sheets'}</span>
+                </button>
+              )}
+            </div>
+          );
+        }
+
+        if (bannerMode === 'BRIDGE_PENDING' || (isBackendConnected && isGoogleSheetsConnected && capabilities && !appsScriptBridgeConfigured)) {
+          return (
+            <div className="bg-amber-800 text-amber-50 px-4 py-2 flex items-center justify-between text-xs flex-wrap gap-2 border-b border-amber-700">
+              <div className="flex items-center gap-2">
+                <ShieldAlert size={15} className="text-amber-300 shrink-0" />
+                <div>
+                  <span className="font-bold">Persistent Storage Locked — Apps Script Gateway Pending (BLOCKED_PENDING_OWNER_SETUP):</span> Reads from Google Sheets remain active; all governed mutations fail closed until <code className="font-mono">SALES_APPS_SCRIPT_ENABLED</code>, <code className="font-mono">SALES_APPS_SCRIPT_WEBAPP_URL</code> &amp; <code className="font-mono">SALES_APPS_SCRIPT_SHARED_SECRET</code> are configured.
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        return null;
+      })()}
 
       {syncError && isBackendConnected && isGoogleSheetsConnected && persistentWritesEnabled && (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center justify-between text-xs text-amber-800">

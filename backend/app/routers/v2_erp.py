@@ -70,7 +70,7 @@ from app.schema_registry import (
     quantize_weight_kg,
     set_ca_policy_override,
 )
-from app.sheets import db
+from app.sheets import compute_storage_readiness, db
 from app.timeutil import now_iso
 
 router = APIRouter(prefix="/api/v2", tags=["ERP v2 Blueprint"])
@@ -392,6 +392,10 @@ def _safe_query_tab(
 async def get_erp_capabilities(current_user: dict = Depends(get_current_user)):
     v2_role = role_v2_of(current_user)
     matrix = effective_permissions_for(current_user)
+    readiness = compute_storage_readiness(
+        db,
+        apps_script_bridge_configured=apps_script_bridge.is_configured(),
+    )
     return {
         "role": v2_role,
         "all_roles": list(TWELVE_ROLES),
@@ -402,9 +406,10 @@ async def get_erp_capabilities(current_user: dict = Depends(get_current_user)):
         "discontinued_retail_pack_weights_g": list(DISCONTINUED_RETAIL_PACK_WEIGHTS_G),
         "lot_quality_states": list(LOT_QUALITY_STATES),
         "gig_worker_statuses": list(GIG_WORKER_STATUSES),
-        "apps_script_bridge_configured": apps_script_bridge.is_configured(),
-        "google_sheets_connected": bool(db.is_connected),
-        "persistent_writes_enabled": bool(db.is_connected and db.spreadsheet is not None and apps_script_bridge.is_configured()),
+        "apps_script_bridge_configured": readiness["apps_script_bridge_configured"],
+        "google_sheets_connected": readiness["google_sheets_connected"],
+        "storage_init_status": readiness["storage_init_status"],
+        "persistent_writes_enabled": readiness["persistent_writes_enabled"],
         "pending_ca_policies": get_ca_policies(),
     }
 

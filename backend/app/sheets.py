@@ -374,6 +374,7 @@ REQUIRED_TABS = {
 
 
 DEFAULT_GSPREAD_TIMEOUT = (5.0, 15.0)
+DEFAULT_INIT_WAIT_TIMEOUT_SECONDS = 10.0
 
 
 class SheetsDatabase:
@@ -399,6 +400,7 @@ class SheetsDatabase:
         self._connect_done_event = threading.Event()
         self._background_thread: Optional[threading.Thread] = None
         self._request_timeout = DEFAULT_GSPREAD_TIMEOUT
+        self._init_wait_timeout_seconds = DEFAULT_INIT_WAIT_TIMEOUT_SECONDS
         self._reconnect_cooldown_seconds = 15.0
         self._max_auto_backoff_seconds = 120.0
         self._consecutive_failures = 0
@@ -650,8 +652,45 @@ class SheetsDatabase:
 
             thread = threading.Thread(target=_worker, name="sheets-init", daemon=True)
             self._background_thread = thread
-            thread.start()
+            try:
+                thread.start()
+            except Exception:
+                self._connect_in_progress = False
+                self._connect_done_event.set()
+                raise
             return True
+
+    def _is_connect_in_progress(self) -> bool:
+        with self._connect_state_lock:
+            return bool(self._connect_in_progress)
+
+    def wait_for_in_flight_init(self, timeout: Optional[float] = None) -> bool:
+        """
+        Wait boundedly on _connect_done_event when a Google Sheets connection attempt
+        is already in progress, without starting any competing initialization thread.
+
+        Returns True only if Google Sheets is positively connected with a valid
+        spreadsheet handle after waiting; otherwise returns False so callers fail closed.
+        """
+        if self.is_connected and self.spreadsheet is not None:
+            return True
+        with self._connect_state_lock:
+            if self.is_connected and self.spreadsheet is not None:
+                return True
+            if not self._connect_in_progress:
+                return False
+            done_event = self._connect_done_event
+
+        raw_timeout = getattr(self, "_init_wait_timeout_seconds", DEFAULT_INIT_WAIT_TIMEOUT_SECONDS) if timeout is None else timeout
+        try:
+            bounded_timeout = float(raw_timeout)
+        except (TypeError, ValueError):
+            bounded_timeout = DEFAULT_INIT_WAIT_TIMEOUT_SECONDS
+        if bounded_timeout <= 0.0:
+            bounded_timeout = DEFAULT_INIT_WAIT_TIMEOUT_SECONDS
+
+        done_event.wait(timeout=bounded_timeout)
+        return bool(self.is_connected and self.spreadsheet is not None)
 
     def attempt_auto_reconnect(self) -> bool:
         """
@@ -1332,10 +1371,16 @@ class SheetsDatabase:
         is_no_cache_tab = tab_name in CONFIDENTIAL_TABS_NO_CACHE or tab_name in SECURITY_NO_CACHE_TABS
         effective_fresh = bool(fresh or is_no_cache_tab)
 
-        # If disconnected but configured, attempt single-flight self-healing reconnect with bounded backoff
+        # If disconnected but configured, wait boundedly for any in-flight initialization
+        # (never spawning a competing thread) or attempt single-flight reconnect with bounded backoff.
         if not (self.is_connected and self.spreadsheet) and SALES_GOOGLE_SPREADSHEET_ID:
             if not self.allow_in_memory_fallback:
-                self.attempt_auto_reconnect()
+                if self._is_connect_in_progress():
+                    self.wait_for_in_flight_init()
+                else:
+                    reconnected = self.attempt_auto_reconnect()
+                    if not reconnected and self._is_connect_in_progress():
+                        self.wait_for_in_flight_init()
 
         if not (self.is_connected and self.spreadsheet):
             shared_dir = self._get_effective_shared_test_dir()
@@ -2232,3 +2277,45 @@ class SheetsDatabase:
 
 
 db = SheetsDatabase()
+
+
+def compute_storage_readiness(
+    database: Optional["SheetsDatabase"] = None,
+    *,
+    apps_script_bridge_configured: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """
+    Single authoritative storage & persistent-write readiness calculation shared across
+    /health, /api/health, /health/details, /health/reconnect, and /api/v2/meta/capabilities.
+
+    Persistent business writes require ALL THREE:
+      1. Google Sheets connected (database.is_connected is True)
+      2. Spreadsheet handle available (database.spreadsheet is not None)
+      3. Apps Script governed write bridge configured (apps_script_bridge.is_configured() is True)
+    """
+    target_db = db if database is None else database
+    sheets_connected = bool(getattr(target_db, "is_connected", False))
+    spreadsheet_available = getattr(target_db, "spreadsheet", None) is not None
+    sheets_ready = bool(sheets_connected and spreadsheet_available)
+
+    if apps_script_bridge_configured is None:
+        from app.apps_script_bridge import apps_script_bridge as _bridge
+        bridge_configured = bool(_bridge.is_configured())
+    else:
+        bridge_configured = bool(apps_script_bridge_configured)
+
+    init_status = getattr(
+        target_db,
+        "storage_init_status",
+        "connected" if sheets_ready else "not_started",
+    )
+    persistent_writes_enabled = bool(sheets_ready and bridge_configured)
+
+    return {
+        "google_sheets_connected": sheets_connected,
+        "spreadsheet_available": spreadsheet_available,
+        "storage_init_status": init_status,
+        "apps_script_bridge_configured": bridge_configured,
+        "persistent_writes_enabled": persistent_writes_enabled,
+    }
+

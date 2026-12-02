@@ -30,7 +30,7 @@ except ImportError:
             self.content = content
             self.status_code = status_code
 from fastapi.middleware.cors import CORSMiddleware
-from app.sheets import db
+from app.sheets import compute_storage_readiness, db
 from app.routers import (
     auth,
     users,
@@ -263,15 +263,15 @@ def _sanitize_diagnostic_payload(payload: dict) -> dict:
 @app.get("/api/health", tags=["System"])
 def health_check():
     """Public minimal liveness & connectivity check for Render and frontend pre-login indicator."""
-    status_str = "ok" if db.is_connected else "storage_disconnected"
-    persistent_writes = bool(db.is_connected and db.spreadsheet is not None)
-    init_status = getattr(db, "storage_init_status", "connected" if persistent_writes else "not_started")
+    readiness = compute_storage_readiness(db)
+    status_str = "ok" if readiness["google_sheets_connected"] else "storage_disconnected"
     return {
         "status": status_str,
         "service": "kawad-swad-sales-dev",
-        "google_sheets_connected": bool(db.is_connected),
-        "persistent_writes_enabled": persistent_writes,
-        "storage_init_status": init_status,
+        "google_sheets_connected": readiness["google_sheets_connected"],
+        "persistent_writes_enabled": readiness["persistent_writes_enabled"],
+        "storage_init_status": readiness["storage_init_status"],
+        "apps_script_bridge_configured": readiness["apps_script_bridge_configured"],
         "backend": {
             "status": "CONNECTED",
             "service": "kawad-swad-sales-dev",
@@ -294,9 +294,10 @@ def health_details(current_user: dict = Depends(auth.get_current_user)):
     from app.sheets import REQUIRED_TABS
 
     require_manager(current_user)
-    status_str = "ok" if db.is_connected else "storage_disconnected"
-    persistent_writes = bool(db.is_connected and db.spreadsheet is not None)
-    init_status = getattr(db, "storage_init_status", "connected" if persistent_writes else "not_started")
+    readiness = compute_storage_readiness(db)
+    status_str = "ok" if readiness["google_sheets_connected"] else "storage_disconnected"
+    persistent_writes = readiness["persistent_writes_enabled"]
+    init_status = readiness["storage_init_status"]
     has_sa_file = bool(SALES_GOOGLE_SERVICE_ACCOUNT_FILE and os.path.exists(SALES_GOOGLE_SERVICE_ACCOUNT_FILE))
     has_sa_json = bool(SALES_GOOGLE_SERVICE_ACCOUNT_JSON and len(SALES_GOOGLE_SERVICE_ACCOUNT_JSON.strip()) > 10)
     sanitized_error = _sanitize_diagnostic_error(db.last_connection_error)
@@ -307,7 +308,7 @@ def health_details(current_user: dict = Depends(auth.get_current_user)):
     elif not (has_sa_file or has_sa_json):
         gs_status = "CREDENTIALS_MISSING"
         gs_message = "Service account credentials are not configured"
-    elif db.is_connected and db.spreadsheet is not None:
+    elif readiness["google_sheets_connected"] and readiness["spreadsheet_available"]:
         gs_status = "CONNECTED"
         gs_message = "Google Sheets connected and accessible"
     elif init_status == "initializing":
@@ -320,9 +321,10 @@ def health_details(current_user: dict = Depends(auth.get_current_user)):
     return {
         "status": status_str,
         "service": "kawad-swad-sales-dev",
-        "google_sheets_connected": bool(db.is_connected),
+        "google_sheets_connected": readiness["google_sheets_connected"],
         "persistent_writes_enabled": persistent_writes,
         "storage_init_status": init_status,
+        "apps_script_bridge_configured": readiness["apps_script_bridge_configured"],
         "spreadsheet_id_configured": bool(SALES_GOOGLE_SPREADSHEET_ID),
         "service_account_configured": has_sa_file or has_sa_json,
         "last_connection_error": sanitized_error,
@@ -334,13 +336,13 @@ def health_details(current_user: dict = Depends(auth.get_current_user)):
         },
         "google_sheets": {
             "status": gs_status,
-            "connected": bool(db.is_connected),
+            "connected": readiness["google_sheets_connected"],
             "persistent_writes_enabled": persistent_writes,
             "init_status": init_status,
             "message": gs_message,
         },
         "required_sheets": {
-            "status": "AVAILABLE" if db.is_connected else "NOT_VERIFIED",
+            "status": "AVAILABLE" if readiness["google_sheets_connected"] else "NOT_VERIFIED",
             "total_managed_tabs": len(REQUIRED_TABS),
         },
     }
@@ -353,11 +355,14 @@ def health_reconnect(current_user: dict = Depends(auth.get_current_user)):
 
     require_manager(current_user)
     success = db.reconnect()
+    readiness = compute_storage_readiness(db)
     sanitized_error = _sanitize_diagnostic_error(db.last_connection_error)
     return {
         "success": success,
-        "google_sheets_connected": bool(db.is_connected),
-        "persistent_writes_enabled": bool(db.is_connected and db.spreadsheet is not None),
+        "google_sheets_connected": readiness["google_sheets_connected"],
+        "persistent_writes_enabled": readiness["persistent_writes_enabled"],
+        "storage_init_status": readiness["storage_init_status"],
+        "apps_script_bridge_configured": readiness["apps_script_bridge_configured"],
         "message": "Reconnected to Google Sheets successfully." if success else f"Reconnection failed: {sanitized_error}",
         "error": sanitized_error,
     }
