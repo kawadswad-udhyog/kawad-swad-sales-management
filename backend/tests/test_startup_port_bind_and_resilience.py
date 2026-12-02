@@ -13,6 +13,7 @@ if backend_dir not in sys.path:
 import tests  # noqa: F401 - ensures stdlib stubs are active when fastapi is absent
 import asyncio
 from contextlib import contextmanager
+import importlib.machinery
 import importlib.util
 import json
 import socket
@@ -45,10 +46,15 @@ def _missing_uvicorn_subprocess_deps() -> list:
     """Return all packages required to launch the real Uvicorn/FastAPI subprocess that are absent."""
     missing = []
     for mod_name in _UVICORN_SUBPROCESS_REQUIRED_MODULES:
+        spec = None
         try:
             spec = importlib.util.find_spec(mod_name)
-        except (ModuleNotFoundError, ValueError):
+        except ModuleNotFoundError:
             spec = None
+        except ValueError:
+            # tests/__init__.py inserts __spec__=None stubs in the parent test process;
+            # check sys.path directly because the Uvicorn subprocess starts cleanly without stubs.
+            spec = importlib.machinery.PathFinder.find_spec(mod_name)
         if spec is None:
             missing.append(mod_name)
     return missing
@@ -735,65 +741,7 @@ server.serve_forever()
             shutil.rmtree(pers_coord_dir, ignore_errors=True)
             self.assertIsNotNone(proc.poll(), "Subprocess was not cleaned up")
 
-    @unittest.skipUnless(
-        _has_real_uvicorn_and_fastapi(),
-        f"Requires real ASGI runtime packages ({', '.join(_missing_uvicorn_subprocess_deps()) or 'uvicorn/fastapi'}); "
-        "install backend/requirements.txt to execute full Uvicorn ASGI subprocess check",
-    )
-    def test_uvicorn_binds_and_serves_health_within_3s_when_sheets_hangs_over_5s(self):
-        """Real uvicorn subprocess must bind 0.0.0.0:$PORT and answer /health <3s even if Sheets hangs >5s."""
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        sock.close()
-
-        runner = f"""
-import sys, time, types, uvicorn
-from unittest.mock import MagicMock
-
-# Provide deterministic gspread + google.oauth2.service_account stubs in sys.modules
-# so the real Uvicorn + FastAPI ASGI startup test does not crash if optional Google
-# client libraries are absent from a minimal test environment.
-fake_sa_mod = types.ModuleType("google.oauth2.service_account")
-fake_sa_mod.Credentials = types.SimpleNamespace(
-    from_service_account_info=lambda info, scopes=None: MagicMock(),
-    from_service_account_file=lambda path, scopes=None: MagicMock(),
-)
-fake_oauth2_mod = types.ModuleType("google.oauth2")
-fake_oauth2_mod.service_account = fake_sa_mod
-fake_google_mod = types.ModuleType("google")
-fake_google_mod.oauth2 = fake_oauth2_mod
-
-class HangingWorksheet:
-    def __init__(self, title):
-        self.title = title
-
-class HangingSpreadsheet:
-    def worksheets(self):
-        return [HangingWorksheet(t) for t in __import__("app.sheets", fromlist=["REQUIRED_TABS"]).REQUIRED_TABS]
-
-class HangingClient:
-    def __init__(self):
-        self.http_client = MagicMock(timeout=None)
-    def set_timeout(self, timeout):
-        self.http_client.timeout = timeout
-    def open_by_key(self, key):
-        assert self.http_client.timeout is not None, "gspread timeout must never be None"
-        time.sleep(6.0)
-        return HangingSpreadsheet()
-
-fake_gspread = types.ModuleType("gspread")
-fake_gspread.authorize = lambda creds: HangingClient()
-
-sys.modules["gspread"] = fake_gspread
-sys.modules["google"] = fake_google_mod
-sys.modules["google.oauth2"] = fake_oauth2_mod
-sys.modules["google.oauth2.service_account"] = fake_sa_mod
-
-uvicorn.run("main:app", host="0.0.0.0", port={port}, log_level="warning")
-"""
-        from tests._durability_test_helpers import make_nonvolatile_test_dir
-        pers_coord_dir = make_nonvolatile_test_dir(f"ks_startup_uvicorn_{os.getpid()}_{port}")
+    def _build_uvicorn_test_env(self, pers_coord_dir: str) -> dict:
         env = os.environ.copy()
         env["SALES_TESTING"] = "0"
         env["SALES_ENV"] = "production"
@@ -812,6 +760,153 @@ uvicorn.run("main:app", host="0.0.0.0", port={port}, log_level="warning")
         env["SALES_APPS_SCRIPT_ENABLED"] = "true"
         env["SALES_APPS_SCRIPT_WEBAPP_URL"] = "https://script.google.com/macros/s/test-startup-deploy/exec"
         env["SALES_APPS_SCRIPT_SHARED_SECRET"] = "b" * 40
+        return env
+
+    def _build_uvicorn_runner_script(
+        self,
+        *,
+        port: int,
+        sleep_seconds: float,
+        should_fail: bool = False,
+        auth_user_password: str = "OwnerPass#2026!",
+        telemetry_path: str = "",
+    ) -> str:
+        return f"""
+import json, sys, threading, time, types, uvicorn
+from unittest.mock import MagicMock
+
+# Provide deterministic gspread + google.oauth2.service_account stubs in sys.modules
+# so the real Uvicorn + FastAPI ASGI startup test controls Sheets cold-start timing precisely.
+fake_sa_mod = types.ModuleType("google.oauth2.service_account")
+fake_sa_mod.Credentials = types.SimpleNamespace(
+    from_service_account_info=lambda info, scopes=None: MagicMock(),
+    from_service_account_file=lambda path, scopes=None: MagicMock(),
+)
+fake_oauth2_mod = types.ModuleType("google.oauth2")
+fake_oauth2_mod.service_account = fake_sa_mod
+fake_google_mod = types.ModuleType("google")
+fake_google_mod.oauth2 = fake_oauth2_mod
+
+telemetry = {{"open_calls": 0, "append_calls": 0, "max_init_threads": 0}}
+telemetry_path = {telemetry_path!r}
+
+def _flush_telemetry():
+    if telemetry_path:
+        with open(telemetry_path, "w", encoding="utf-8") as fh:
+            json.dump(telemetry, fh)
+
+class ControlledWorksheet:
+    def __init__(self, title, rows=None):
+        self.title = title
+        self._rows = list(rows or [])
+    def row_values(self, row):
+        return list(self._rows[0].keys()) if (row == 1 and self._rows) else ["id"]
+    def get_all_records(self):
+        return [dict(r) for r in self._rows]
+    def get_all_values(self):
+        if not self._rows:
+            return [["id"]]
+        headers = list(self._rows[0].keys())
+        return [headers] + [[str(r.get(h, "")) for h in headers] for r in self._rows]
+    def append_row(self, *args, **kwargs):
+        telemetry["append_calls"] += 1
+        _flush_telemetry()
+
+class ControlledSpreadsheet:
+    def __init__(self, auth_rows, user_rows):
+        tabs = __import__("app.sheets", fromlist=["REQUIRED_TABS"]).REQUIRED_TABS
+        self._ws = {{}}
+        for t in tabs:
+            if t == "AuthUsers":
+                self._ws[t] = ControlledWorksheet(t, auth_rows)
+            elif t == "Users":
+                self._ws[t] = ControlledWorksheet(t, user_rows)
+            else:
+                self._ws[t] = ControlledWorksheet(t, [])
+    def worksheets(self):
+        return list(self._ws.values())
+    def worksheet(self, name):
+        return self._ws[name]
+
+class ControlledClient:
+    def __init__(self):
+        self.http_client = MagicMock(timeout=None)
+    def set_timeout(self, timeout):
+        self.http_client.timeout = timeout
+    def open_by_key(self, key):
+        assert self.http_client.timeout is not None, "gspread timeout must never be None"
+        telemetry["open_calls"] += 1
+        init_threads = sum(1 for t in threading.enumerate() if t.name == "sheets-init" and t.is_alive())
+        telemetry["max_init_threads"] = max(telemetry["max_init_threads"], init_threads)
+        _flush_telemetry()
+        time.sleep({sleep_seconds!r})
+        if {should_fail!r}:
+            raise RuntimeError("Simulated Google Sheets cold-start authorization failure")
+        from app.auth import hash_password
+        pw_hash = hash_password({auth_user_password!r})
+        auth_rows = [{{
+            "auth_id": "AUTH-OWNER-001",
+            "user_id": "USR-OWNER-001",
+            "username": "owner",
+            "password_hash": pw_hash,
+            "role": "OWNER_ADMIN",
+            "active": "TRUE",
+            "must_change_password": "FALSE",
+            "full_name": "Test Owner",
+        }}]
+        user_rows = [{{
+            "user_id": "USR-OWNER-001",
+            "username": "owner",
+            "full_name": "Test Owner",
+            "role": "OWNER_ADMIN",
+            "active": "TRUE",
+        }}]
+        return ControlledSpreadsheet(auth_rows, user_rows)
+
+fake_gspread = types.ModuleType("gspread")
+fake_gspread.authorize = lambda creds: ControlledClient()
+
+sys.modules["gspread"] = fake_gspread
+sys.modules["google"] = fake_google_mod
+sys.modules["google.oauth2"] = fake_oauth2_mod
+sys.modules["google.oauth2.service_account"] = fake_sa_mod
+
+uvicorn.run("main:app", host="0.0.0.0", port={port}, log_level="warning")
+"""
+
+    @unittest.skipUnless(
+        _has_real_uvicorn_and_fastapi(),
+        f"Requires real ASGI runtime packages ({', '.join(_missing_uvicorn_subprocess_deps()) or 'uvicorn/fastapi'}); "
+        "install backend/requirements.txt to execute full Uvicorn ASGI subprocess check",
+    )
+    def test_uvicorn_binds_and_serves_health_within_3s_when_sheets_hangs_over_5s(self):
+        """
+        Real Uvicorn/ASGI verification (Mission 21C Option 1 — Tests A, B, D, F):
+        1. Uvicorn binds 0.0.0.0:$PORT and serves GET /health <3s with storage_init_status=initializing
+           and persistent_writes_enabled=False while Sheets takes 6s.
+        2. Business endpoints protected by require_sheets_connection (POST /api/sales) reject
+           promptly (<1.5s) with HTTP 503 and execute zero business writes.
+        3. POST /api/auth/login started during initialization waits within the bounded 10s window
+           without blocking concurrent GET /health, authenticates valid Owner credentials once
+           Sheets finishes initializing, and rejects invalid credentials with HTTP 401.
+        4. GET /health transitions cleanly to connected with persistent_writes_enabled=True.
+        """
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+
+        from tests._durability_test_helpers import make_nonvolatile_test_dir
+        pers_coord_dir = make_nonvolatile_test_dir(f"ks_startup_uvicorn_{os.getpid()}_{port}")
+        telemetry_path = os.path.join(pers_coord_dir, "telemetry.json")
+        runner = self._build_uvicorn_runner_script(
+            port=port,
+            sleep_seconds=6.0,
+            should_fail=False,
+            auth_user_password="OwnerPass#2026!",
+            telemetry_path=telemetry_path,
+        )
+        env = self._build_uvicorn_test_env(pers_coord_dir)
 
         t0 = time.monotonic()
         proc = subprocess.Popen(
@@ -823,6 +918,7 @@ uvicorn.run("main:app", host="0.0.0.0", port={port}, log_level="warning")
             text=True,
         )
         try:
+            # Test A: Health responsiveness within 3s while Sheets hangs 6s
             health_payload = None
             elapsed = None
             while time.monotonic() - t0 < 3.0:
@@ -848,47 +944,345 @@ uvicorn.run("main:app", host="0.0.0.0", port={port}, log_level="warning")
             self.assertFalse(health_payload["google_sheets_connected"])
             self.assertFalse(health_payload["persistent_writes_enabled"])
 
-            # Verify storage_init_status tracks initializing and business auth fails closed (503) promptly
             time.sleep(0.15)
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as resp:
                 during_hang = json.loads(resp.read().decode("utf-8"))
             self.assertEqual(during_hang["storage_init_status"], "initializing")
             self.assertFalse(during_hang["google_sheets_connected"])
+            self.assertFalse(during_hang["persistent_writes_enabled"])
 
-            login_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/auth/login",
-                data=json.dumps({"username": "owner", "password": "Password123!"}).encode("utf-8"),
+            # Test D: Business endpoint protected by require_sheets_connection rejects promptly (<1.5s, 503)
+            sales_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/sales",
+                data=json.dumps({}).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
             t_biz = time.monotonic()
             with self.assertRaises(urllib.error.HTTPError) as biz_err:
-                urllib.request.urlopen(login_req, timeout=2.0)
+                urllib.request.urlopen(sales_req, timeout=2.0)
             self.assertEqual(biz_err.exception.code, 503)
             self.assertLess(time.monotonic() - t_biz, 1.5)
             biz_err.exception.close()
 
-            # Wait until the 6s simulated Sheets stall finishes and verify recovery
-            recovered = False
-            deadline = t0 + 10.0
-            while time.monotonic() < deadline:
+            # Test B: Start both valid and invalid login requests while Sheets is still initializing
+            valid_result = {}
+            invalid_result = {}
+
+            def run_login(payload_dict, target):
+                t_start = time.monotonic()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/auth/login",
+                    data=json.dumps(payload_dict).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=11.0) as resp:
+                        target["status"] = resp.status
+                        target["body"] = json.loads(resp.read().decode("utf-8"))
+                        target["elapsed"] = time.monotonic() - t_start
+                except urllib.error.HTTPError as err:
+                    target["status"] = err.code
+                    target["body"] = err.read().decode("utf-8")
+                    target["elapsed"] = time.monotonic() - t_start
+                    err.close()
+                except Exception as exc:
+                    target["error"] = repr(exc)
+                    target["elapsed"] = time.monotonic() - t_start
+
+            valid_thread = threading.Thread(
+                target=run_login,
+                args=({"username": "owner", "password": "OwnerPass#2026!"}, valid_result),
+            )
+            invalid_thread = threading.Thread(
+                target=run_login,
+                args=({"username": "owner", "password": "WrongPassword!"}, invalid_result),
+            )
+            valid_thread.start()
+            invalid_thread.start()
+
+            # Verify GET /health stays immediately responsive (<1s) even while login requests wait
+            time.sleep(0.25)
+            t_h = time.monotonic()
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as resp:
+                concurrent_health = json.loads(resp.read().decode("utf-8"))
+            self.assertLess(time.monotonic() - t_h, 1.0, "GET /health must remain responsive while login waits")
+            self.assertEqual(concurrent_health["storage_init_status"], "initializing")
+            self.assertFalse(concurrent_health["persistent_writes_enabled"])
+
+            valid_thread.join(timeout=11.0)
+            invalid_thread.join(timeout=11.0)
+            self.assertFalse(valid_thread.is_alive())
+            self.assertFalse(invalid_thread.is_alive())
+            self.assertNotIn("error", valid_result, f"Valid login errored: {valid_result}")
+            self.assertNotIn("error", invalid_result, f"Invalid login errored: {invalid_result}")
+
+            # Valid login waited for Sheets init (did not return prematurely) and authenticated cleanly
+            self.assertEqual(valid_result.get("status"), 200, f"Expected 200 login, got {valid_result}")
+            self.assertGreaterEqual(time.monotonic() - t0, 5.5)
+            token = valid_result["body"].get("access_token")
+            self.assertTrue(token)
+            self.assertEqual(valid_result["body"].get("user_id"), "USR-OWNER-001")
+            self.assertIn(valid_result["body"].get("role"), ("OWNER", "OWNER_ADMIN"))
+
+            # Verify minted JWT authenticates /api/auth/me cleanly
+            me_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/auth/me",
+                headers={"Authorization": f"Bearer {token}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(me_req, timeout=2.0) as resp:
+                self.assertEqual(resp.status, 200)
+                me_body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(me_body.get("user_id"), "USR-OWNER-001")
+
+            # Invalid credentials MUST still be rejected with 401 (no unauthorized access)
+            self.assertEqual(invalid_result.get("status"), 401, f"Expected 401 for bad password, got {invalid_result}")
+
+            # Test F: Health reports connected + persistent_writes_enabled=True after init completes
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as resp:
+                after_health = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(after_health["status"], "ok")
+            self.assertTrue(after_health["google_sheets_connected"])
+            self.assertTrue(after_health["persistent_writes_enabled"])
+            self.assertEqual(after_health["storage_init_status"], "connected")
+
+            with open(telemetry_path, "r", encoding="utf-8") as fh:
+                tele = json.load(fh)
+            self.assertEqual(tele["open_calls"], 1, "Single-flight init must execute open_by_key exactly once")
+            self.assertEqual(tele["append_calls"], 0, "Rejected business endpoint must execute zero writes")
+            self.assertEqual(tele["max_init_threads"], 1, "Zero competing sheets-init threads permitted")
+        finally:
+            _terminate_subprocess_safely(proc)
+            import shutil
+            shutil.rmtree(pers_coord_dir, ignore_errors=True)
+            self.assertIsNotNone(proc.poll(), "Uvicorn subprocess was not cleaned up")
+
+    @unittest.skipUnless(
+        _has_real_uvicorn_and_fastapi(),
+        f"Requires real ASGI runtime packages ({', '.join(_missing_uvicorn_subprocess_deps()) or 'uvicorn/fastapi'}); "
+        "install backend/requirements.txt to execute full Uvicorn ASGI subprocess check",
+    )
+    def test_uvicorn_login_fails_closed_when_sheets_init_fails(self):
+        """
+        Real Uvicorn/ASGI verification (Mission 21C — Test C):
+        When Google Sheets initialization fails, waiting login fails closed with HTTP 503,
+        no mock or in-memory business records are used, and health/business endpoints stay locked.
+        """
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+
+        from tests._durability_test_helpers import make_nonvolatile_test_dir
+        pers_coord_dir = make_nonvolatile_test_dir(f"ks_startup_uvicorn_fail_{os.getpid()}_{port}")
+        telemetry_path = os.path.join(pers_coord_dir, "telemetry.json")
+        runner = self._build_uvicorn_runner_script(
+            port=port,
+            sleep_seconds=2.0,
+            should_fail=True,
+            telemetry_path=telemetry_path,
+        )
+        env = self._build_uvicorn_test_env(pers_coord_dir)
+
+        t0 = time.monotonic()
+        proc = subprocess.Popen(
+            [sys.executable, "-c", runner],
+            cwd=backend_dir,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            ready = False
+            while time.monotonic() - t0 < 3.0:
                 if proc.poll() is not None:
                     out = _terminate_subprocess_safely(proc)
-                    self.fail(f"Uvicorn subprocess exited unexpectedly during recovery (rc={proc.returncode}):\n{out}")
+                    self.fail(f"Uvicorn exited early (rc={proc.returncode}):\n{out}")
                 try:
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as resp:
-                        data = json.loads(resp.read().decode("utf-8"))
-                        if data.get("google_sheets_connected") is True:
-                            recovered = True
-                            self.assertGreaterEqual(time.monotonic() - t0, 5.0)
-                            self.assertEqual(data["status"], "ok")
-                            self.assertTrue(data["persistent_writes_enabled"])
-                            self.assertEqual(data["storage_init_status"], "connected")
+                        if resp.status == 200:
+                            ready = True
                             break
                 except Exception:
-                    pass
+                    time.sleep(0.1)
+            self.assertTrue(ready, "Uvicorn did not serve /health within 3s")
+
+            login_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/auth/login",
+                data=json.dumps({"username": "owner", "password": "OwnerPass#2026!"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as login_err:
+                urllib.request.urlopen(login_req, timeout=8.0)
+            self.assertEqual(login_err.exception.code, 503)
+            login_err.exception.close()
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as resp:
+                after_fail = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(after_fail["status"], "storage_disconnected")
+            self.assertEqual(after_fail["storage_init_status"], "failed")
+            self.assertFalse(after_fail["google_sheets_connected"])
+            self.assertFalse(after_fail["persistent_writes_enabled"])
+
+            sales_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/sales",
+                data=json.dumps({}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as biz_err:
+                urllib.request.urlopen(sales_req, timeout=2.0)
+            self.assertEqual(biz_err.exception.code, 503)
+            biz_err.exception.close()
+
+            with open(telemetry_path, "r", encoding="utf-8") as fh:
+                tele = json.load(fh)
+            self.assertEqual(tele["append_calls"], 0)
+        finally:
+            _terminate_subprocess_safely(proc)
+            import shutil
+            shutil.rmtree(pers_coord_dir, ignore_errors=True)
+            self.assertIsNotNone(proc.poll(), "Uvicorn subprocess was not cleaned up")
+
+    @unittest.skipUnless(
+        _has_real_uvicorn_and_fastapi(),
+        f"Requires real ASGI runtime packages ({', '.join(_missing_uvicorn_subprocess_deps()) or 'uvicorn/fastapi'}); "
+        "install backend/requirements.txt to execute full Uvicorn ASGI subprocess check",
+    )
+    def test_uvicorn_login_fails_closed_on_init_timeout_and_recovers_after_completion(self):
+        """
+        Real Uvicorn/ASGI verification (Mission 21C — Tests E & F):
+        1. When Sheets initialization exceeds the real 10-second bounded wait (12.0s stall),
+           login fails closed with HTTP 503 around 10s, GET /health stays responsive,
+           and zero competing initialization threads are created.
+        2. Once the pending 12.0s initialization subsequently finishes, GET /health becomes
+           connected and login recovers cleanly without spawning another init.
+        """
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+
+        from tests._durability_test_helpers import make_nonvolatile_test_dir
+        pers_coord_dir = make_nonvolatile_test_dir(f"ks_startup_uvicorn_timeout_{os.getpid()}_{port}")
+        telemetry_path = os.path.join(pers_coord_dir, "telemetry.json")
+        runner = self._build_uvicorn_runner_script(
+            port=port,
+            sleep_seconds=12.0,
+            should_fail=False,
+            auth_user_password="OwnerPass#2026!",
+            telemetry_path=telemetry_path,
+        )
+        env = self._build_uvicorn_test_env(pers_coord_dir)
+
+        t0 = time.monotonic()
+        proc = subprocess.Popen(
+            [sys.executable, "-c", runner],
+            cwd=backend_dir,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            ready = False
+            while time.monotonic() - t0 < 3.0:
+                if proc.poll() is not None:
+                    out = _terminate_subprocess_safely(proc)
+                    self.fail(f"Uvicorn exited early (rc={proc.returncode}):\n{out}")
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as resp:
+                        if resp.status == 200:
+                            ready = True
+                            break
+                except Exception:
+                    time.sleep(0.1)
+            self.assertTrue(ready, "Uvicorn did not serve /health within 3s")
+
+            # Wait briefly so background init is confirmed in progress
+            time.sleep(0.15)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=0.5) as resp:
+                h_init = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(h_init["storage_init_status"], "initializing")
+
+            # Start login while init has ~11.5s remaining -> must hit real 10s bounded wait and fail closed (503)
+            timeout_result = {}
+
+            def run_timeout_login():
+                ts = time.monotonic()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/auth/login",
+                    data=json.dumps({"username": "owner", "password": "OwnerPass#2026!"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=14.0) as resp:
+                        timeout_result["status"] = resp.status
+                        timeout_result["elapsed"] = time.monotonic() - ts
+                except urllib.error.HTTPError as err:
+                    timeout_result["status"] = err.code
+                    timeout_result["elapsed"] = time.monotonic() - ts
+                    err.close()
+                except Exception as exc:
+                    timeout_result["error"] = repr(exc)
+                    timeout_result["elapsed"] = time.monotonic() - ts
+
+            login_thread = threading.Thread(target=run_timeout_login)
+            login_thread.start()
+
+            # Confirm GET /health remains responsive while login is waiting toward the 10s bound
+            time.sleep(0.4)
+            t_h = time.monotonic()
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as resp:
+                mid_health = json.loads(resp.read().decode("utf-8"))
+            self.assertLess(time.monotonic() - t_h, 1.0)
+            self.assertEqual(mid_health["storage_init_status"], "initializing")
+            self.assertFalse(mid_health["persistent_writes_enabled"])
+
+            login_thread.join(timeout=14.0)
+            self.assertFalse(login_thread.is_alive())
+            self.assertNotIn("error", timeout_result, f"Unexpected error: {timeout_result}")
+            self.assertEqual(timeout_result.get("status"), 503, f"Expected 503 on >10s init stall, got {timeout_result}")
+            self.assertGreaterEqual(timeout_result["elapsed"], 9.0, "Login must wait the bounded 10s window before timing out")
+            self.assertLess(timeout_result["elapsed"], 11.5, "Login must fail closed promptly once the 10s wait expires")
+
+            # Test F: Wait for the 12.0s pending init to finish and verify full recovery
+            recovered = False
+            deadline = t0 + 17.0
+            while time.monotonic() < deadline:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1.0) as resp:
+                    h_after = json.loads(resp.read().decode("utf-8"))
+                    if h_after.get("google_sheets_connected") is True:
+                        recovered = True
+                        self.assertEqual(h_after["status"], "ok")
+                        self.assertEqual(h_after["storage_init_status"], "connected")
+                        self.assertTrue(h_after["persistent_writes_enabled"])
+                        break
                 time.sleep(0.2)
-            self.assertTrue(recovered, "Background init did not restore connected state after 6s Sheets delay")
+            self.assertTrue(recovered, "Pending 12s initialization did not recover cleanly")
+
+            # Subsequent login succeeds with 200 and valid JWT
+            ok_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/auth/login",
+                data=json.dumps({"username": "owner", "password": "OwnerPass#2026!"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(ok_req, timeout=5.0) as resp:
+                self.assertEqual(resp.status, 200)
+                ok_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(ok_data.get("access_token"))
+
+            # Zero competing initialization threads and single open_by_key call
+            with open(telemetry_path, "r", encoding="utf-8") as fh:
+                tele = json.load(fh)
+            self.assertEqual(tele["open_calls"], 1)
+            self.assertEqual(tele["max_init_threads"], 1)
         finally:
             _terminate_subprocess_safely(proc)
             import shutil

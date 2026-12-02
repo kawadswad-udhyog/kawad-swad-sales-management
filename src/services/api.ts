@@ -1274,6 +1274,19 @@ export async function apiRequest<T = unknown>(path: string, options: ApiRequestO
   };
 
   const controller = new AbortController();
+  const externalSignal = options.signal;
+  let abortedByExternalSignal = false;
+  const onExternalAbort = () => {
+    abortedByExternalSignal = true;
+    controller.abort();
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   // Grouped diagnostic log in browser console
@@ -1340,7 +1353,7 @@ export async function apiRequest<T = unknown>(path: string, options: ApiRequestO
       // Mutating requests (POST/PUT/PATCH/DELETE) MUST NEVER auto-retry blindly on network errors
       // because the primary request may already have reached the backend and committed.
       const cleanPath = path.startsWith('/') ? path : `/${path}`;
-      if (isReadOnlyMethod && !isProxied && (baseUrl.startsWith('http://') || baseUrl.startsWith('https://'))) {
+      if (!abortedByExternalSignal && isReadOnlyMethod && !isProxied && (baseUrl.startsWith('http://') || baseUrl.startsWith('https://'))) {
         try {
           console.log(`[ERP API Recovery] Retrying read-only request via Vite proxy relative path: '${cleanPath}'`);
           res = await fetch(cleanPath, {
@@ -1787,19 +1800,27 @@ export async function apiRequest<T = unknown>(path: string, options: ApiRequestO
             }
           );
         }
+        const isTimeoutAbort = err.name === 'AbortError' && !abortedByExternalSignal;
         const reachErr = new Error(
-          err.name === 'AbortError'
+          abortedByExternalSignal
+            ? 'Request aborted by caller.'
+            : isTimeoutAbort
             ? `Request timed out after ${timeoutMs / 1000}s waiting for backend API server.`
             : 'Unable to reach backend API server. Service is offline or unreachable.'
-        ) as Error & { isTimeout?: boolean; isNetworkError?: boolean };
-        reachErr.isTimeout = err.name === 'AbortError';
+        ) as Error & { isTimeout?: boolean; isNetworkError?: boolean; isAbortedByCaller?: boolean };
+        reachErr.isTimeout = isTimeoutAbort;
         reachErr.isNetworkError = err.name !== 'AbortError';
+        reachErr.isAbortedByCaller = abortedByExternalSignal;
         throw reachErr;
       }
       throw err;
     }
     throw new Error('An unexpected network or client error occurred.');
   } finally {
+    clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
     releaseInflightMutationLock(flightHandle);
   }
 }
@@ -1829,20 +1850,30 @@ export function normalizeBackendHealthResponse(res: BackendHealthResponse): Back
 /**
  * Resilient, probe-safe health check that never throws unhandled errors to the UI or console.
  */
-export async function fetchBackendHealth(options?: { timeoutMs?: number }): Promise<BackendHealthResponse> {
+export async function fetchBackendHealth(options?: {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<BackendHealthResponse> {
   const timeoutMs = options?.timeoutMs ?? 15000;
   try {
     const res = await apiRequest<BackendHealthResponse>('/api/health', {
       timeoutMs,
+      signal: options?.signal,
       silent: true,
     });
     return normalizeBackendHealthResponse(res);
   } catch (err: unknown) {
     let effectiveErr: unknown = err;
-    if (err instanceof ApiHttpError && err.status === 404 && !err.isRenderNoServer) {
+    if (
+      !options?.signal?.aborted &&
+      err instanceof ApiHttpError &&
+      err.status === 404 &&
+      !err.isRenderNoServer
+    ) {
       try {
         const alt = await apiRequest<BackendHealthResponse>('/health', {
           timeoutMs,
+          signal: options?.signal,
           silent: true,
         });
         return normalizeBackendHealthResponse(alt);

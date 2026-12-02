@@ -146,7 +146,7 @@ export function applyCapabilitiesToStorageState(
 }
 
 export interface BoundedHealthPollerOptions {
-  fetchHealth: () => Promise<BackendHealthResponse>;
+  fetchHealth: (signal?: AbortSignal) => Promise<BackendHealthResponse>;
   onHealthResult: (summary: HealthCheckSummary, raw: BackendHealthResponse) => void;
   intervalMs?: number;
   maxWindowMs?: number;
@@ -176,6 +176,7 @@ export function createBoundedHealthPoller(options: BoundedHealthPollerOptions): 
   let timerId: ReturnType<typeof setTimeout> | null = null;
   let pollWindowStart: number | null = null;
   let inFlight: Promise<HealthCheckSummary> | null = null;
+  let activeAbortController: AbortController | null = null;
   let lastSummary: HealthCheckSummary = {
     backendConnected: false,
     sheetsConnected: false,
@@ -209,22 +210,57 @@ export function createBoundedHealthPoller(options: BoundedHealthPollerOptions): 
     if (runOpts?.resetPollWindow) {
       pollWindowStart = null;
     }
+    const checkStartTime = now();
+    const requestController = new AbortController();
+    activeAbortController = requestController;
 
     const requestPromise = (async (): Promise<HealthCheckSummary> => {
-      const raw = await options.fetchHealth();
-      const summary = deriveHealthStateFromResponse(raw);
-      if (disposed) {
-        return summary;
+      let raw: BackendHealthResponse;
+      try {
+        raw = await options.fetchHealth(requestController.signal);
+      } catch (err: unknown) {
+        if (disposed || requestController.signal.aborted) {
+          return lastSummary;
+        }
+        const isTimeout = Boolean(
+          (err as { isTimeout?: boolean } | null)?.isTimeout ||
+            (err instanceof Error && (err.name === 'AbortError' || /timed?\s*out/i.test(err.message)))
+        );
+        raw = {
+          status: isTimeout ? 'timeout' : 'unreachable',
+          google_sheets_connected: false,
+          persistent_writes_enabled: false,
+          storage_init_status: 'not_started',
+          health_error_kind: isTimeout ? 'timeout' : 'network',
+          last_connection_error:
+            err instanceof Error ? err.message : 'Backend health probe failed. Fail-closed lock active.',
+          backend: {
+            status: isTimeout ? 'TIMEOUT' : 'UNREACHABLE',
+            service: 'kawad-swad-erp-api',
+          },
+        };
       }
+
+      if (disposed || requestController.signal.aborted) {
+        return lastSummary;
+      }
+
+      const summary = deriveHealthStateFromResponse(raw);
       lastSummary = summary;
       options.onHealthResult(summary, raw);
 
-      const shouldPoll = summary.backendConnected && summary.storageInitStatus === 'initializing';
+      const isRecoverableTransportError =
+        !summary.backendConnected &&
+        (summary.healthErrorKind === 'timeout' || summary.healthErrorKind === 'network');
+      const isInitializingSheets =
+        summary.backendConnected && summary.storageInitStatus === 'initializing';
+      const shouldPoll = isInitializingSheets || isRecoverableTransportError;
+
       if (shouldPoll) {
-        const currentNow = now();
         if (pollWindowStart === null) {
-          pollWindowStart = currentNow;
+          pollWindowStart = checkStartTime;
         }
+        const currentNow = now();
         const elapsed = currentNow - pollWindowStart;
         if (elapsed + intervalMs <= maxWindowMs) {
           timerId = scheduleTimer(() => {
@@ -238,7 +274,7 @@ export function createBoundedHealthPoller(options: BoundedHealthPollerOptions): 
           pollWindowStart = null;
         }
       } else {
-        // Stop polling immediately on connected, failed, unreachable/timeout, or not_started.
+        // Stop polling immediately on connected, definitive storage failure, non-recoverable HTTP error, or not_started.
         pollWindowStart = null;
       }
 
@@ -248,6 +284,9 @@ export function createBoundedHealthPoller(options: BoundedHealthPollerOptions): 
     const tracked = requestPromise.finally(() => {
       if (inFlight === tracked) {
         inFlight = null;
+      }
+      if (activeAbortController === requestController) {
+        activeAbortController = null;
       }
     });
     inFlight = tracked;
@@ -284,6 +323,10 @@ export function createBoundedHealthPoller(options: BoundedHealthPollerOptions): 
   const dispose = () => {
     disposed = true;
     stopPolling();
+    if (activeAbortController) {
+      activeAbortController.abort();
+      activeAbortController = null;
+    }
   };
 
   return {
@@ -581,7 +624,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const healthPollerRef = useRef<BoundedHealthPoller | null>(null);
   if (!healthPollerRef.current) {
     healthPollerRef.current = createBoundedHealthPoller({
-      fetchHealth: () => fetchBackendHealth(),
+      fetchHealth: (signal) => fetchBackendHealth({ signal }),
       onHealthResult: (summary, raw) => {
         setIsBackendConnected(summary.backendConnected);
         setIsGoogleSheetsConnected(summary.sheetsConnected);

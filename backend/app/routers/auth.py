@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import time
@@ -187,7 +188,7 @@ async def login(req: LoginRequest, background_tasks: BackgroundTasks):
         )
 
     try:
-        auth_records = db.get_records("AuthUsers", fresh=True)
+        auth_records = await asyncio.to_thread(db.get_records, "AuthUsers", fresh=True)
     except Exception as exc:
         err_str = str(exc).lower()
         if "429" in err_str or "quota" in err_str:

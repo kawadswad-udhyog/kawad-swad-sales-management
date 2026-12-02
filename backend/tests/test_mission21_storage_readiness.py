@@ -109,12 +109,8 @@ class TestMission21ColdStartReadResilience(unittest.TestCase):
         inst.allow_in_memory_fallback = False
         return inst
 
-    def test_08_and_09_get_records_waits_for_in_flight_init_and_releases_readers_on_success(self):
-        """
-        Tests 8 & 9:
-        - get_records() waits on _connect_done_event when initialization is already in progress.
-        - Successful initialization releases all waiting readers with live rows.
-        """
+    def test_08_get_records_waits_when_initialization_is_already_in_progress(self):
+        """Test 8: get_records() waits boundedly on _connect_done_event while background init is in progress."""
         inst = self._make_isolated_db()
         self.assertEqual(inst._init_wait_timeout_seconds, DEFAULT_INIT_WAIT_TIMEOUT_SECONDS)
         self.assertEqual(DEFAULT_INIT_WAIT_TIMEOUT_SECONDS, 10.0)
@@ -122,7 +118,64 @@ class TestMission21ColdStartReadResilience(unittest.TestCase):
         entered_open = threading.Event()
         release_open = threading.Event()
         open_calls = {"count": 0}
-        fake_ss = _FakeSpreadsheet(sales_rows=[{"sale_id": "SALE-M21-001", "bill_total": "450"}])
+        fake_ss = _FakeSpreadsheet(sales_rows=[{"sale_id": "SALE-M21-008", "bill_total": "250"}])
+
+        class ControlledWaitClient:
+            http_client = MagicMock(timeout=None)
+
+            def set_timeout(self, t):
+                self.http_client.timeout = t
+
+            def open_by_key(self, key):
+                open_calls["count"] += 1
+                entered_open.set()
+                release_open.wait(timeout=5.0)
+                return fake_ss
+
+        with _patched_google_modules(ControlledWaitClient()):
+            self.assertTrue(inst.start_background_init())
+            self.assertTrue(entered_open.wait(timeout=2.0))
+            self.assertEqual(inst.storage_init_status, "initializing")
+            self.assertFalse(inst._connect_done_event.is_set())
+
+            reader_started = threading.Event()
+            reader_finished = threading.Event()
+            captured = {}
+
+            def reader():
+                reader_started.set()
+                try:
+                    captured["rows"] = inst.get_records("Sales", fresh=True)
+                except Exception as exc:
+                    captured["exc"] = exc
+                finally:
+                    reader_finished.set()
+
+            t = threading.Thread(target=reader)
+            t.start()
+            self.assertTrue(reader_started.wait(timeout=1.0))
+
+            # Reader must remain blocked waiting on _connect_done_event while init is in progress
+            time.sleep(0.12)
+            self.assertTrue(t.is_alive(), "Reader should still be waiting on _connect_done_event")
+            self.assertFalse(reader_finished.is_set(), "Reader must not fail immediately during in-flight init")
+            self.assertEqual(open_calls["count"], 1, "Waiting reader must not start a second open_by_key call")
+
+            release_open.set()
+            inst._background_thread.join(timeout=2.0)
+            t.join(timeout=2.0)
+            self.assertFalse(t.is_alive())
+            self.assertNotIn("exc", captured)
+            self.assertEqual(len(captured.get("rows", [])), 1)
+            self.assertEqual(captured["rows"][0]["sale_id"], "SALE-M21-008")
+
+    def test_09_successful_initialization_releases_waiting_readers(self):
+        """Test 9: Successful background initialization releases all concurrent waiting readers with live rows."""
+        inst = self._make_isolated_db()
+        entered_open = threading.Event()
+        release_open = threading.Event()
+        open_calls = {"count": 0}
+        fake_ss = _FakeSpreadsheet(sales_rows=[{"sale_id": "SALE-M21-009", "bill_total": "450"}])
 
         class ControlledSuccessClient:
             http_client = MagicMock(timeout=None)
@@ -159,24 +212,24 @@ class TestMission21ColdStartReadResilience(unittest.TestCase):
             for ev in reader_started:
                 self.assertTrue(ev.wait(timeout=1.0))
 
-            # Give readers a brief moment to block on _connect_done_event
             time.sleep(0.1)
             for t in threads:
-                self.assertTrue(t.is_alive(), "Reader should still be waiting on _connect_done_event")
-            self.assertEqual(open_calls["count"], 1, "No competing initialization should have started")
+                self.assertTrue(t.is_alive(), "All concurrent readers should be waiting for init completion")
 
-            # Release background init so it succeeds
+            # Release background init so it succeeds and signals _connect_done_event
             release_open.set()
             inst._background_thread.join(timeout=2.0)
             for t in threads:
                 t.join(timeout=2.0)
                 self.assertFalse(t.is_alive())
 
+            self.assertEqual(inst.storage_init_status, "connected")
+            self.assertTrue(inst._connect_done_event.is_set())
             self.assertEqual(reader_errors, [])
             self.assertEqual(len(reader_results), 3)
             for rows in reader_results:
                 self.assertEqual(len(rows), 1)
-                self.assertEqual(rows[0]["sale_id"], "SALE-M21-001")
+                self.assertEqual(rows[0]["sale_id"], "SALE-M21-009")
             self.assertEqual(open_calls["count"], 1)
 
     def test_10_failed_initialization_preserves_fail_closed_behavior(self):
