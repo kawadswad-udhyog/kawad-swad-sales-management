@@ -1,16 +1,22 @@
 /**
- * Kawad Swad ERP — Mission 29B-1B Apps Script VM Verification Suite
+ * Kawad Swad ERP — Mission 29B-1B / 29B-1C Apps Script VM Verification Suite
  *
  * Executes ACTUAL repository Apps Script source files inside Node vm.runInContext():
  *   1. apps_script/Config.js
  *   2. apps_script/SafeWriter.js
  *   3. apps_script/IdAllocator.js
  *   4. apps_script/AuthAndMenu.js
- *   5. apps_script/LiveCutoverGate.js
+ *   5. apps_script/BootstrapOwnerHandler.js
+ *   6. apps_script/Phase2_MasterData.js
+ *   7. apps_script/Phase3_Integrated_Master_Data_v1_0.js
+ *   8. apps_script/LiveCutoverGate.js
  *
- * Verifies Mission 29B-1B Owner Policies:
+ * Verifies Mission 29B-1B & 29B-1C Owner Policies:
  *   - IdAllocations removed from KS_TRANSACTION_TABLES_TO_VERIFY_CLEAN (46 tables)
  *   - IdAllocations preserved in KS_PROTECTED_SYSTEM_AND_REPORT_TABS & protected tab set
+ *   - Explicit KS_BUSINESS_TRANSACTION_ALLOCATION_DENYLIST (excluding ExceptionRegister)
+ *   - Authoritative repository code-contract PK resolution (9 approved tables, 11 unresolved blocked)
+ *   - DBV5_FIELD_DICTIONARY_3074 Uniqueness=UNIQUE & alternate unique keys never treated as PK
  *   - ksValidateIdAllocationsIntegrity_(ss) read-only fail-closed rules
  *   - ksVerifyCleanLiveBaseline() integration
  *   - ksRecordOwnerGoLiveSignOff() fail-closed behavior & diagnostics
@@ -32,6 +38,8 @@ const SOURCE_FILES = [
   ['IdAllocator.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'IdAllocator.js'), 'utf8')],
   ['AuthAndMenu.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'AuthAndMenu.js'), 'utf8')],
   ['BootstrapOwnerHandler.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'BootstrapOwnerHandler.js'), 'utf8')],
+  ['Phase2_MasterData.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'Phase2_MasterData.js'), 'utf8')],
+  ['Phase3_Integrated_Master_Data_v1_0.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'Phase3_Integrated_Master_Data_v1_0.js'), 'utf8')],
   ['LiveCutoverGate.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'LiveCutoverGate.js'), 'utf8')],
 ];
 
@@ -322,7 +330,11 @@ function createCutoverVm(sheetDataMap, opts = {}) {
 
   const ctx = vm.createContext(sandbox);
   for (const [filename, code] of SOURCE_FILES) {
+    if (Array.isArray(opts.excludeFiles) && opts.excludeFiles.includes(filename)) continue;
     vm.runInContext(code, ctx, { filename });
+  }
+  if (typeof opts.postLoadScript === 'string' && opts.postLoadScript.trim()) {
+    vm.runInContext(opts.postLoadScript, ctx, { filename: 'vm_test_override.js' });
   }
 
   function assertZeroWrites(label) {
@@ -864,21 +876,23 @@ test('23. Issue 2: Foreign-key-only occurrences in AuditLog, Users, and AuthUser
   assertZeroWrites('23');
 });
 
-// 24. Review Issue 2: Actual primary-key column contains allocated ID (including non-first PK column & dictionary resolution) => verification succeeds cleanly
-test('24. Issue 2: Allocated ID in resolved primary-key column succeeds with 0 warnings even when PK is not column 1', () => {
+// 24. Review Issue 2 / Mission 29B-1C: Actual primary-key column contains allocated ID (including non-first PK column) => verification succeeds cleanly
+test('24. Issue 2 / 29B-1C: Allocated ID in resolved authoritative primary-key column succeeds with 0 warnings even when PK is not column 1', () => {
   const fixture = makeValidTenAllocationFixture();
-  // DocumentRegister PK ('document_id') comes from DBV5_FIELD_DICTIONARY_3074 and is placed in column 2 (not column 1)
-  fixture.DocumentRegister = [
-    ['document_type', 'document_id', 'related_entity_id', 'document_title'],
-    ['LICENSE', 'DOC-20261128-00001', 'USR-20261128-00001', 'FSSAI Certificate'],
+  // Products PK ('product_id') comes from KS_P3.TABLES / KS_P2_TABLES and is placed in column 2 (column 1 is alternate unique key 'sku')
+  fixture.Products = [
+    ['sku', 'product_id', 'product_name', 'category', 'variant', 'pack_weight_g', 'selling_unit', 'retail_pack_only', 'active', 'notes'],
+    ['KS-MNG-200', 'PRD-20261128-00001', 'Moong Master', 'Namkeen', 'Classic', 200, 'PACK', 'TRUE', 'TRUE', ''],
   ];
-  fixture.IdAllocations.push([
-    'ALLOC-0000011',
-    'DocumentRegister',
-    'DOC-20261128-00001',
-    'nonce-doc-pk',
-    '2026-11-28T10:10:00+05:30',
-  ]);
+  // Customers PK ('customer_id') comes from KS_CONFIG.REQUIRED_HEADERS / KS_P3.TABLES / KS_P2_TABLES and is placed in column 3
+  fixture.Customers = [
+    ['shop_name', 'mobile', 'customer_id', 'customer_type'],
+    ['Shree Ganesh Stores', '9876543210', 'CUST-20261128-00001', 'RETAIL'],
+  ];
+  fixture.IdAllocations.push(
+    ['ALLOC-0000011', 'Products', 'PRD-20261128-00001', 'nonce-prd-pk', '2026-11-28T10:10:00+05:30'],
+    ['ALLOC-0000012', 'Customers', 'CUST-20261128-00001', 'nonce-cust-pk', '2026-11-28T10:10:01+05:30']
+  );
 
   const { ctx, assertZeroWrites } = createCutoverVm(fixture);
   const report = ctx.ksVerifyCleanLiveBaseline();
@@ -886,7 +900,7 @@ test('24. Issue 2: Allocated ID in resolved primary-key column succeeds with 0 w
 
   assert.equal(report.clean_transaction_baseline, true);
   assert.equal(integ.valid, true);
-  assert.equal(integ.row_count, 11);
+  assert.equal(integ.row_count, 12);
   assert.equal(integ.blocking_issue_count, 0);
   assert.equal(integ.missing_target_record_warning_count, 0);
   assert.deepEqual(Array.from(integ.errors), []);
@@ -894,11 +908,12 @@ test('24. Issue 2: Allocated ID in resolved primary-key column succeeds with 0 w
   assertZeroWrites('24');
 });
 
-// 25. Review Issue 2: Unresolvable, ambiguous, conflicting, or missing physical PK header fails closed
-test('25. Issue 2: Unresolvable, ambiguous, conflicting, or missing target PK header fails closed with explicit validation error', () => {
-  // 25a. No authoritative PK definition for FactoryLocations (not in Config/Bootstrap and omitted from dictionary)
+// 25. Review Issue 2 / Mission 29B-1C: Missing, ambiguous, conflicting, or missing physical PK header fails closed
+test('25. Issue 2 / 29B-1C: Missing, ambiguous, conflicting, or missing physical target PK header fails closed with explicit validation error', () => {
+  // 25a. Missing authoritative PK definition for FactoryLocations (even when DBV5_FIELD_DICTIONARY_3074 has Uniqueness=UNIQUE)
   const fUnresolved = makeValidTenAllocationFixture();
   fUnresolved.FactoryLocations = [['location_id', 'location_name'], ['FAC-20261128-00001', 'Main Plant']];
+  fUnresolved.DBV5_FIELD_DICTIONARY_3074.push(['FactoryLocations', 1, 'location_id', 'TEXT', 'YES', 'UNIQUE', '']);
   fUnresolved.IdAllocations.push([
     'ALLOC-0000011',
     'FactoryLocations',
@@ -913,39 +928,49 @@ test('25. Issue 2: Unresolvable, ambiguous, conflicting, or missing target PK he
   assert.ok(rA.id_allocations_integrity.errors.includes('ROW_12:UNRESOLVED_TARGET_PRIMARY_KEY(tab=FactoryLocations,reason=NO_AUTHORITATIVE_PRIMARY_KEY_DEFINITION)'));
   vmA.assertZeroWrites('25a');
 
-  // 25b. Ambiguous dictionary PK (two UNIQUE fields for DocumentRegister)
+  // 25b. Ambiguous code-contract PK definition (multi-key array and comma-separated string)
   const fAmbig = makeValidTenAllocationFixture();
-  fAmbig.DocumentRegister = [['document_id', 'document_code'], ['DOC-20261128-00001', 'D1']];
-  fAmbig.DBV5_FIELD_DICTIONARY_3074.push(['DocumentRegister', 2, 'document_code', 'TEXT', 'YES', 'UNIQUE', '']);
+  fAmbig.Products = [['product_id', 'sku'], ['PRD-20261128-00001', 'SKU-1']];
   fAmbig.IdAllocations.push([
     'ALLOC-0000011',
-    'DocumentRegister',
-    'DOC-20261128-00001',
-    'nonce-doc-ambig',
+    'Products',
+    'PRD-20261128-00001',
+    'nonce-prd-ambig',
     '2026-11-28T10:11:01+05:30',
   ]);
-  const vmB = createCutoverVm(fAmbig);
+  const vmB = createCutoverVm(fAmbig, {
+    postLoadScript: `KS_P3.TABLES.Products.idHeader = ['product_id', 'sku'];`,
+  });
   const rB = vmB.ctx.ksVerifyCleanLiveBaseline();
   assert.equal(rB.clean_transaction_baseline, false);
   assert.equal(rB.id_allocations_integrity.valid, false);
-  assert.ok(rB.id_allocations_integrity.errors.some((e) => e.includes('AMBIGUOUS_DICTIONARY_PRIMARY_KEY')));
+  assert.ok(rB.id_allocations_integrity.errors.some((e) => e.includes('ROW_12:UNRESOLVED_TARGET_PRIMARY_KEY(tab=Products,reason=AMBIGUOUS_PRIMARY_KEY_DEFINITION')));
   vmB.assertZeroWrites('25b');
 
-  // 25c. Conflicting PK schema between dictionary and Config/Bootstrap for AuditLog
+  // 25c. Conflicting PK schema across authoritative code contracts (BootstrapOwnerHandler vs Config for AuditLog, and KS_P2_TABLES vs KS_P3.TABLES for Products)
   const fConflict = makeValidTenAllocationFixture();
-  fConflict.DBV5_FIELD_DICTIONARY_3074 = fConflict.DBV5_FIELD_DICTIONARY_3074.map((row) =>
-    row[0] === 'AuditLog' && row[2] === 'audit_id'
-      ? ['AuditLog', 1, 'wrong_audit_pk', 'TEXT', 'YES', 'UNIQUE', '']
-      : row
-  );
-  const vmC = createCutoverVm(fConflict);
+  fConflict.Products = [['product_id', 'sku'], ['PRD-20261128-00001', 'SKU-1']];
+  fConflict.IdAllocations.push([
+    'ALLOC-0000011',
+    'Products',
+    'PRD-20261128-00001',
+    'nonce-prd-conflict',
+    '2026-11-28T10:11:02+05:30',
+  ]);
+  const vmC = createCutoverVm(fConflict, {
+    postLoadScript: `
+      KS_AUDIT_LOG_REQUIRED_HEADERS = ['wrong_audit_pk', 'event_datetime'];
+      KS_P2_TABLES.Products.idHeader = 'sku';
+    `,
+  });
   const rC = vmC.ctx.ksVerifyCleanLiveBaseline();
   assert.equal(rC.clean_transaction_baseline, false);
   assert.equal(rC.id_allocations_integrity.valid, false);
-  assert.ok(rC.id_allocations_integrity.errors.some((e) => e.includes('CONFLICTING_PRIMARY_KEY_SCHEMA')));
+  assert.ok(rC.id_allocations_integrity.errors.some((e) => e.includes('UNRESOLVED_TARGET_PRIMARY_KEY(tab=AuditLog,reason=CONFLICTING_PRIMARY_KEY_SCHEMA(audit_id,wrong_audit_pk))')));
+  assert.ok(rC.id_allocations_integrity.errors.some((e) => e.includes('UNRESOLVED_TARGET_PRIMARY_KEY(tab=Products,reason=CONFLICTING_PRIMARY_KEY_SCHEMA(product_id,sku))')));
   vmC.assertZeroWrites('25c');
 
-  // 25d. Physical target sheet AuthUsers missing its authoritative PK header 'auth_id' (only has FK 'user_id')
+  // 25d. Physical target sheet AuthUsers missing its authoritative PK header 'auth_id' (only has FK 'user_id' and alternate unique 'username')
   const fMissingPkCol = makeValidTenAllocationFixture();
   fMissingPkCol.AuthUsers = [
     ['user_id', 'username', 'role'],
@@ -957,6 +982,191 @@ test('25. Issue 2: Unresolvable, ambiguous, conflicting, or missing target PK he
   assert.equal(rD.id_allocations_integrity.valid, false);
   assert.ok(rD.id_allocations_integrity.errors.some((e) => e.includes('ROW_3:TARGET_PRIMARY_KEY_HEADER_INVALID(tab=AuthUsers,pk=auth_id')));
   vmD.assertZeroWrites('25d');
+});
+
+// 26. Mission 29B-1C: All 9 approved primary-key mappings resolve from actual repository code contracts and verify cleanly
+test('26. Mission 29B-1C: All 9 approved primary-key mappings resolve from authoritative code contracts and match PK records cleanly', () => {
+  const APPROVED_9 = [
+    ['IdAllocations', 'allocation_id', 'ALLOC-0000001'],
+    ['AuditLog', 'audit_id', 'AUD-20261128-00001'],
+    ['ExceptionRegister', 'exception_id', 'EXC-20261128-00001'],
+    ['Users', 'user_id', 'USR-20261128-00001'],
+    ['AuthUsers', 'auth_id', 'AUTH-20261128-00001'],
+    ['Products', 'product_id', 'PRD-20261128-00001'],
+    ['RawMaterials', 'raw_material_id', 'RM-20261128-00001'],
+    ['Customers', 'customer_id', 'CUST-20261128-00001'],
+    ['Suppliers', 'supplier_id', 'SUP-20261128-00001'],
+  ];
+
+  const fixture = makeValidTenAllocationFixture();
+  // Remove DBV5_FIELD_DICTIONARY_3074 completely to prove zero dictionary dependency for the 9 approved mappings
+  fixture.DBV5_FIELD_DICTIONARY_3074 = null;
+
+  fixture.Products = [
+    ['product_id', 'sku', 'product_name'],
+    ['PRD-20261128-00001', 'KS-SKU-001', 'Moong Master 200g'],
+  ];
+  fixture.RawMaterials = [
+    ['raw_material_id', 'material_name', 'unit'],
+    ['RM-20261128-00001', 'Moong Dal', 'KG'],
+  ];
+  fixture.Customers = [
+    ['customer_id', 'customer_type', 'shop_name'],
+    ['CUST-20261128-00001', 'RETAIL', 'Mahalaxmi Mart'],
+  ];
+  fixture.Suppliers = [
+    ['supplier_id', 'supplier_name', 'mobile'],
+    ['SUP-20261128-00001', 'Kisan Agro Traders', '9822000001'],
+  ];
+  // Add ExceptionRegister row matching EXC-20261128-00001 (validated directly via ksValidateIdAllocationsIntegrity_)
+  fixture.ExceptionRegister.push([
+    'EXC-20261128-00001', '2026-11-28T10:12:00+05:30', 'LOW', 'test', 'Users', 'USR-20261128-00001',
+    'Note', '{}', 'OWNER', '', 'OPEN', '', '', '',
+  ]);
+
+  fixture.IdAllocations.push(
+    ['ALLOC-0000011', 'IdAllocations', 'ALLOC-0000001', 'nonce-approved-idalloc', '2026-11-28T10:12:00+05:30'],
+    ['ALLOC-0000012', 'ExceptionRegister', 'EXC-20261128-00001', 'nonce-approved-exc', '2026-11-28T10:12:01+05:30'],
+    ['ALLOC-0000013', 'Products', 'PRD-20261128-00001', 'nonce-approved-prd', '2026-11-28T10:12:02+05:30'],
+    ['ALLOC-0000014', 'RawMaterials', 'RM-20261128-00001', 'nonce-approved-rm', '2026-11-28T10:12:03+05:30'],
+    ['ALLOC-0000015', 'Customers', 'CUST-20261128-00001', 'nonce-approved-cust', '2026-11-28T10:12:04+05:30'],
+    ['ALLOC-0000016', 'Suppliers', 'SUP-20261128-00001', 'nonce-approved-sup', '2026-11-28T10:12:05+05:30']
+  );
+
+  const beforeSnapshot = JSON.stringify(fixture.IdAllocations);
+  const { ctx, spreadsheet, sheets, assertZeroWrites } = createCutoverVm(fixture);
+
+  // Direct PK contract resolution assertion for all 9 approved tables
+  for (const [tab, expectedPk] of APPROVED_9) {
+    const res = ctx.ksResolveTargetPrimaryKeyHeader_(tab);
+    assert.equal(res.ok, true, `${tab}: expected ok=true, got ${JSON.stringify(res)}`);
+    assert.equal(res.pkHeader, expectedPk, `${tab}: expected PK '${expectedPk}', got '${res.pkHeader}'`);
+    assert.equal(res.reason, null, `${tab}: expected reason=null`);
+  }
+
+  // End-to-end validator run covering all 9 approved tables with matching PK rows
+  const integ = ctx.ksValidateIdAllocationsIntegrity_(spreadsheet);
+  assert.equal(integ.valid, true, `Expected valid=true across all 9 approved tables, got errors=${JSON.stringify(integ.errors)}`);
+  assert.equal(integ.row_count, 16);
+  assert.equal(integ.blocking_issue_count, 0);
+  assert.equal(integ.missing_target_record_warning_count, 0);
+  assert.deepEqual(Array.from(integ.errors), []);
+  assert.deepEqual(Array.from(integ.warnings), []);
+  assert.equal(JSON.stringify(sheets.get('IdAllocations')._rawData()), beforeSnapshot, 'IdAllocations rows must remain unchanged');
+  assertZeroWrites('26');
+});
+
+// 27. Mission 29B-1C: All 11 unresolved tables remain blocked with UNRESOLVED_TARGET_PRIMARY_KEY even when DBV5_FIELD_DICTIONARY_3074 marks UNIQUE
+test('27. Mission 29B-1C: All 11 unresolved tables fail closed with UNRESOLVED_TARGET_PRIMARY_KEY even with UNIQUE dictionary entries', () => {
+  const UNRESOLVED_11 = [
+    ['DocumentRegister', 'document_id', 'DOC-20261128-00001'],
+    ['Products_SKU', 'sku_id', 'SKU-20261128-00001'],
+    ['ProductPrices', 'price_id', 'PRC-20261128-00001'],
+    ['PackagingMaterials', 'packaging_material_id', 'PKG-20261128-00001'],
+    ['FactoryLocations', 'factory_location_id', 'FAC-20261128-00001'],
+    ['Warehouses', 'warehouse_id', 'WH-20261128-00001'],
+    ['RecipeVersions', 'recipe_version_id', 'RCP-20261128-00001'],
+    ['RecipeIngredients', 'recipe_ingredient_id', 'RCPI-20261128-00001'],
+    ['ShiftSchedules', 'shift_schedule_id', 'SHF-20261128-00001'],
+    ['FinancialPeriods', 'financial_period_id', 'FP-20261128-00001'],
+    ['Employees', 'employee_id', 'EMP-20261128-00001'],
+  ];
+
+  const fixture = makeValidTenAllocationFixture();
+  // Populate physical sheets AND DBV5_FIELD_DICTIONARY_3074 Uniqueness='UNIQUE' rows for all 11 unresolved tables
+  UNRESOLVED_11.forEach(([tab, col, sampleId], idx) => {
+    fixture[tab] = [
+      [col, 'name'],
+      [sampleId, 'Test ' + tab],
+    ];
+    fixture.DBV5_FIELD_DICTIONARY_3074.push([tab, 1, col, 'TEXT', 'YES', 'UNIQUE', '']);
+    fixture.IdAllocations.push([
+      'ALLOC-' + String(11 + idx).padStart(7, '0'),
+      tab,
+      sampleId,
+      'nonce-unresolved-' + idx,
+      '2026-11-28T10:15:' + String(idx).padStart(2, '0') + '+05:30',
+    ]);
+  });
+
+  const beforeSnapshot = JSON.stringify(fixture.IdAllocations);
+  const { ctx, sheets, assertZeroWrites } = createCutoverVm(fixture);
+
+  // Direct PK resolution check: every one of the 11 tables must fail closed
+  for (const [tab] of UNRESOLVED_11) {
+    const res = ctx.ksResolveTargetPrimaryKeyHeader_(tab);
+    assert.equal(res.ok, false, `${tab} must NOT resolve a primary key`);
+    assert.equal(res.pkHeader, null);
+    assert.equal(res.reason, 'NO_AUTHORITATIVE_PRIMARY_KEY_DEFINITION');
+  }
+
+  // End-to-end baseline check: all 11 rows must report UNRESOLVED_TARGET_PRIMARY_KEY
+  const report = ctx.ksVerifyCleanLiveBaseline();
+  const integ = report.id_allocations_integrity;
+  assert.equal(report.clean_transaction_baseline, false);
+  assert.equal(integ.valid, false);
+  assert.equal(integ.blocking_issue_count, 11);
+
+  UNRESOLVED_11.forEach(([tab], idx) => {
+    const expectedRowNum = 12 + idx;
+    const expectedErr = `ROW_${expectedRowNum}:UNRESOLVED_TARGET_PRIMARY_KEY(tab=${tab},reason=NO_AUTHORITATIVE_PRIMARY_KEY_DEFINITION)`;
+    assert.ok(integ.errors.includes(expectedErr), `Missing expected blocking error: ${expectedErr}`);
+  });
+
+  assert.equal(JSON.stringify(sheets.get('IdAllocations')._rawData()), beforeSnapshot, 'IdAllocations rows must remain unchanged');
+  assertZeroWrites('27');
+});
+
+// 28. Mission 29B-1C: UNIQUE alternate keys (Products.sku, AuthUsers.username, dictionary UNIQUE, contract .unique-only) can NEVER become a PK
+test('28. Mission 29B-1C: UNIQUE alternate keys (Products.sku, AuthUsers.username, dictionary UNIQUE, .unique-only contract) cannot act as primary key', () => {
+  // 28a. Products.sku & AuthUsers.username hold the allocated ID, while PK columns hold different IDs -> MUST NOT match
+  const fixture = makeValidTenAllocationFixture();
+  fixture.Products = [
+    ['product_id', 'sku', 'product_name'],
+    ['PRD-20261128-99999', 'PRD-20261128-00001', 'Alternate Unique Key Only'],
+  ];
+  fixture.AuthUsers.push([
+    'AUTH-20261128-99999', 'USR-20261128-00001', 'AUTH-20261128-00002', 'hash', 'PA', 'TRUE', '2026-11-28T10:16:00+05:30', 'FALSE', '',
+  ]);
+  fixture.DBV5_FIELD_DICTIONARY_3074.push(
+    ['Products', 1, 'product_id', 'TEXT', 'YES', 'UNIQUE', ''],
+    ['Products', 2, 'sku', 'TEXT', 'YES', 'UNIQUE', ''],
+    ['AuthUsers', 3, 'username', 'TEXT', 'YES', 'UNIQUE', '']
+  );
+  fixture.IdAllocations.push(
+    ['ALLOC-0000011', 'Products', 'PRD-20261128-00001', 'nonce-alt-sku', '2026-11-28T10:16:00+05:30'],
+    ['ALLOC-0000012', 'AuthUsers', 'AUTH-20261128-00002', 'nonce-alt-username', '2026-11-28T10:16:01+05:30']
+  );
+
+  const vmA = createCutoverVm(fixture);
+  const rA = vmA.ctx.ksVerifyCleanLiveBaseline();
+  const integA = rA.id_allocations_integrity;
+  assert.equal(integA.valid, true, 'Missing PK rows remain POL-002 warnings');
+  assert.equal(integA.missing_target_record_warning_count, 2, 'Alternate UNIQUE column values must NEVER satisfy PK lookup');
+  assert.ok(integA.warnings.some((w) => w.includes('ROW_12:MISSING_TARGET_RECORD_OWNER_REVIEW(tab=Products,pk=product_id,allocated_id=PRD-20261128-***001)')));
+  assert.ok(integA.warnings.some((w) => w.includes('ROW_13:MISSING_TARGET_RECORD_OWNER_REVIEW(tab=AuthUsers,pk=auth_id,allocated_id=AUTH-20261128-***002)')));
+  vmA.assertZeroWrites('28a');
+
+  // 28b. A table contract that defines ONLY .unique (no .idHeader) MUST fail closed with UNRESOLVED_TARGET_PRIMARY_KEY
+  const fUniqueOnly = makeValidTenAllocationFixture();
+  fUniqueOnly.DocumentRegister = [['document_id', 'doc_code'], ['DOC-20261128-00001', 'DOC-1']];
+  fUniqueOnly.IdAllocations.push([
+    'ALLOC-0000011',
+    'DocumentRegister',
+    'DOC-20261128-00001',
+    'nonce-unique-only',
+    '2026-11-28T10:16:02+05:30',
+  ]);
+  const vmB = createCutoverVm(fUniqueOnly, {
+    postLoadScript: `
+      KS_P3.TABLES.DocumentRegister = { required: ['document_id', 'doc_code'], unique: ['document_id', 'doc_code'] };
+    `,
+  });
+  const rB = vmB.ctx.ksVerifyCleanLiveBaseline();
+  assert.equal(rB.clean_transaction_baseline, false);
+  assert.equal(rB.id_allocations_integrity.valid, false);
+  assert.ok(rB.id_allocations_integrity.errors.includes('ROW_12:UNRESOLVED_TARGET_PRIMARY_KEY(tab=DocumentRegister,reason=NO_AUTHORITATIVE_PRIMARY_KEY_DEFINITION)'));
+  vmB.assertZeroWrites('28b');
 });
 
 let passed = 0;
@@ -973,5 +1183,5 @@ for (const t of tests) {
   }
 }
 
-console.log(`\nMission 29B-1B VM Test Summary: ${passed}/${tests.length} passed, ${failed} failed.`);
+console.log(`\nMission 29B-1B/1C VM Test Summary: ${passed}/${tests.length} passed, ${failed} failed.`);
 if (failed > 0) process.exit(1);

@@ -288,130 +288,159 @@ function ksIsValidAllocationTimestamp_(rawVal) {
 }
 
 /**
- * Read-only loader for primary-key definitions from the workbook's authoritative
- * DBV5_FIELD_DICTIONARY_3074 tab (as defined in DictionaryHydrator.js).
- * Selects only fields marked UNIQUE / PRIMARY KEY that are not foreign-key relationships.
+ * Extracts a single explicit primary-key header from a table contract's `idHeader` field
+ * (e.g., KS_P3.TABLES[tab] in Phase3_Integrated_Master_Data_v1_0.js and KS_P2_TABLES[tab]
+ * in Phase2_MasterData.js). Never reads `.unique` or `.required` arrays, and fails closed
+ * on ambiguous (multi-key / comma-separated) or malformed definitions.
  */
-function ksLoadDictionaryPrimaryKeyMap_(ss) {
-  const dictTabName = (typeof KS_DICTIONARY_TAB === 'string' && KS_DICTIONARY_TAB)
-    ? KS_DICTIONARY_TAB
-    : 'DBV5_FIELD_DICTIONARY_3074';
-  const dictSheet = ss.getSheetByName(dictTabName);
-  if (!dictSheet) {
-    return { available: false, byTable: Object.create(null), error: null };
+function ksExtractContractIdHeader_(sourceName, tableContract) {
+  if (!tableContract || tableContract.idHeader === undefined || tableContract.idHeader === null) {
+    return { status: 'MISSING', pkHeader: null, reason: null };
   }
-
-  let parsed;
-  try {
-    parsed = ksGetHeaderMap_(dictSheet, ['Table', 'Position', 'Field', 'Uniqueness']);
-  } catch (err) {
+  if (Array.isArray(tableContract.idHeader)) {
+    const cleaned = tableContract.idHeader.map(v => String(v == null ? '' : v).trim()).filter(Boolean);
+    if (cleaned.length === 0) {
+      return { status: 'MISSING', pkHeader: null, reason: null };
+    }
+    if (cleaned.length > 1 || /[,\s]/.test(cleaned[0])) {
+      return {
+        status: 'ERROR',
+        pkHeader: null,
+        reason: 'AMBIGUOUS_PRIMARY_KEY_DEFINITION(' + sourceName + ':' + cleaned.join(',') + ')'
+      };
+    }
+    return { status: 'OK', pkHeader: cleaned[0], reason: null };
+  }
+  if (typeof tableContract.idHeader !== 'string') {
     return {
-      available: false,
-      byTable: Object.create(null),
-      error: 'DICTIONARY_HEADERS_INVALID:' + String(err && err.message ? err.message : err)
+      status: 'ERROR',
+      pkHeader: null,
+      reason: 'INVALID_PRIMARY_KEY_DEFINITION(' + sourceName + ')'
     };
   }
-
-  const lastRow = dictSheet.getLastRow();
-  const byTable = Object.create(null);
-  if (lastRow <= 1) {
-    return { available: true, byTable: byTable, error: null };
+  const trimmed = tableContract.idHeader.trim();
+  if (!trimmed) {
+    return { status: 'MISSING', pkHeader: null, reason: null };
   }
-
-  const hm = parsed.headerMap;
-  const idxTable = hm['Table'] - 1;
-  const idxField = hm['Field'] - 1;
-  const idxUniqueness = hm['Uniqueness'] - 1;
-  const idxRel = Object.prototype.hasOwnProperty.call(hm, 'Relationship note')
-    ? hm['Relationship note'] - 1
-    : -1;
-
-  const rows = dictSheet.getRange(2, 1, lastRow - 1, parsed.columnCount).getValues();
-  for (let i = 0; i < rows.length; i++) {
-    const tName = String(rows[i][idxTable] == null ? '' : rows[i][idxTable]).trim();
-    const fName = String(rows[i][idxField] == null ? '' : rows[i][idxField]).trim();
-    const uniq = String(rows[i][idxUniqueness] == null ? '' : rows[i][idxUniqueness]).trim().toUpperCase();
-    const rel = idxRel >= 0 ? String(rows[i][idxRel] == null ? '' : rows[i][idxRel]).trim() : '';
-
-    if (!tName || !fName) continue;
-    const isPkUniqueness = (uniq === 'UNIQUE' || uniq === 'PRIMARY KEY' || uniq === 'PRIMARY_KEY' || uniq === 'PK');
-    const isForeignKeyNote = /validate parent existence|foreign[\s_-]*key/i.test(rel);
-    if (!isPkUniqueness || isForeignKeyNote) continue;
-
-    if (!byTable[tName]) byTable[tName] = [];
-    if (!byTable[tName].includes(fName)) {
-      byTable[tName].push(fName);
-    }
+  if (/[,\s]/.test(trimmed)) {
+    return {
+      status: 'ERROR',
+      pkHeader: null,
+      reason: 'AMBIGUOUS_PRIMARY_KEY_DEFINITION(' + sourceName + ':' + trimmed + ')'
+    };
   }
+  return { status: 'OK', pkHeader: trimmed, reason: null };
+}
 
-  return { available: true, byTable: byTable, error: null };
+/**
+ * Extracts the explicit primary-key header from an approved required-header array contract
+ * (KS_CONFIG.REQUIRED_HEADERS in Config.js and KS_*_REQUIRED_HEADERS in BootstrapOwnerHandler.js).
+ * Fails closed on ambiguous or malformed definitions.
+ */
+function ksExtractRequiredHeaderPk_(sourceName, headersArr) {
+  if (!Array.isArray(headersArr) || headersArr.length === 0) {
+    return { status: 'MISSING', pkHeader: null, reason: null };
+  }
+  const first = headersArr[0];
+  if (Array.isArray(first)) {
+    return {
+      status: 'ERROR',
+      pkHeader: null,
+      reason: 'AMBIGUOUS_PRIMARY_KEY_DEFINITION(' + sourceName + ')'
+    };
+  }
+  if (typeof first !== 'string') {
+    return {
+      status: 'ERROR',
+      pkHeader: null,
+      reason: 'INVALID_PRIMARY_KEY_DEFINITION(' + sourceName + ')'
+    };
+  }
+  const trimmed = first.trim();
+  if (!trimmed) {
+    return { status: 'MISSING', pkHeader: null, reason: null };
+  }
+  if (/[,\s]/.test(trimmed)) {
+    return {
+      status: 'ERROR',
+      pkHeader: null,
+      reason: 'AMBIGUOUS_PRIMARY_KEY_DEFINITION(' + sourceName + ':' + trimmed + ')'
+    };
+  }
+  return { status: 'OK', pkHeader: trimmed, reason: null };
 }
 
 /**
  * Resolves the authoritative primary-key header for a target table strictly from
- * repository schema sources (KS_CONFIG.REQUIRED_HEADERS, BootstrapOwnerHandler required
- * headers, KS_B1_CFG.TABLES, and the workbook's DBV5_FIELD_DICTIONARY_3074).
- * Never invents primary-key mappings and fails closed if unresolved, ambiguous, or conflicting.
+ * explicit, approved repository code contracts:
+ *   1. KS_CONFIG.REQUIRED_HEADERS (apps_script/Config.js)
+ *   2. BootstrapOwnerHandler required header arrays (apps_script/BootstrapOwnerHandler.js)
+ *   3. KS_P3.TABLES[tab].idHeader (apps_script/Phase3_Integrated_Master_Data_v1_0.js)
+ *   4. KS_P2_TABLES[tab].idHeader (apps_script/Phase2_MasterData.js)
+ *
+ * Never treats DBV5_FIELD_DICTIONARY_3074 `Uniqueness = UNIQUE` or `.unique` alternate-key
+ * lists as proof of a primary key. Never invents mappings; fails closed if unresolved,
+ * ambiguous, malformed, or conflicting across contracts.
  */
-function ksResolveTargetPrimaryKeyHeader_(ss, targetTab, dictCacheRef) {
+function ksResolveTargetPrimaryKeyHeader_(targetTab) {
   const candidates = new Set();
 
   // Source 1: KS_CONFIG.REQUIRED_HEADERS (apps_script/Config.js)
   if (
     typeof KS_CONFIG !== 'undefined' &&
+    KS_CONFIG &&
     KS_CONFIG.REQUIRED_HEADERS &&
-    Array.isArray(KS_CONFIG.REQUIRED_HEADERS[targetTab]) &&
-    KS_CONFIG.REQUIRED_HEADERS[targetTab].length > 0
+    Object.prototype.hasOwnProperty.call(KS_CONFIG.REQUIRED_HEADERS, targetTab)
   ) {
-    const cfgPk = String(KS_CONFIG.REQUIRED_HEADERS[targetTab][0] || '').trim();
-    if (cfgPk) candidates.add(cfgPk);
+    const res = ksExtractRequiredHeaderPk_('KS_CONFIG.REQUIRED_HEADERS.' + targetTab, KS_CONFIG.REQUIRED_HEADERS[targetTab]);
+    if (res.status === 'ERROR') {
+      return { ok: false, pkHeader: null, reason: res.reason };
+    }
+    if (res.status === 'OK') {
+      candidates.add(res.pkHeader);
+    }
   }
 
   // Source 2: BootstrapOwnerHandler.js authoritative required header arrays
-  if (targetTab === 'Users' && typeof KS_USERS_REQUIRED_HEADERS !== 'undefined' && Array.isArray(KS_USERS_REQUIRED_HEADERS) && KS_USERS_REQUIRED_HEADERS[0]) {
-    candidates.add(String(KS_USERS_REQUIRED_HEADERS[0]).trim());
-  } else if (targetTab === 'AuthUsers' && typeof KS_AUTH_USERS_REQUIRED_HEADERS !== 'undefined' && Array.isArray(KS_AUTH_USERS_REQUIRED_HEADERS) && KS_AUTH_USERS_REQUIRED_HEADERS[0]) {
-    candidates.add(String(KS_AUTH_USERS_REQUIRED_HEADERS[0]).trim());
-  } else if (targetTab === 'AuditLog' && typeof KS_AUDIT_LOG_REQUIRED_HEADERS !== 'undefined' && Array.isArray(KS_AUDIT_LOG_REQUIRED_HEADERS) && KS_AUDIT_LOG_REQUIRED_HEADERS[0]) {
-    candidates.add(String(KS_AUDIT_LOG_REQUIRED_HEADERS[0]).trim());
-  } else if (targetTab === 'IdAllocations' && typeof KS_ID_ALLOCATIONS_REQUIRED_HEADERS !== 'undefined' && Array.isArray(KS_ID_ALLOCATIONS_REQUIRED_HEADERS) && KS_ID_ALLOCATIONS_REQUIRED_HEADERS[0]) {
-    candidates.add(String(KS_ID_ALLOCATIONS_REQUIRED_HEADERS[0]).trim());
+  if (targetTab === 'Users' && typeof KS_USERS_REQUIRED_HEADERS !== 'undefined') {
+    const res = ksExtractRequiredHeaderPk_('KS_USERS_REQUIRED_HEADERS', KS_USERS_REQUIRED_HEADERS);
+    if (res.status === 'ERROR') return { ok: false, pkHeader: null, reason: res.reason };
+    if (res.status === 'OK') candidates.add(res.pkHeader);
+  } else if (targetTab === 'AuthUsers' && typeof KS_AUTH_USERS_REQUIRED_HEADERS !== 'undefined') {
+    const res = ksExtractRequiredHeaderPk_('KS_AUTH_USERS_REQUIRED_HEADERS', KS_AUTH_USERS_REQUIRED_HEADERS);
+    if (res.status === 'ERROR') return { ok: false, pkHeader: null, reason: res.reason };
+    if (res.status === 'OK') candidates.add(res.pkHeader);
+  } else if (targetTab === 'IdAllocations' && typeof KS_ID_ALLOCATIONS_REQUIRED_HEADERS !== 'undefined') {
+    const res = ksExtractRequiredHeaderPk_('KS_ID_ALLOCATIONS_REQUIRED_HEADERS', KS_ID_ALLOCATIONS_REQUIRED_HEADERS);
+    if (res.status === 'ERROR') return { ok: false, pkHeader: null, reason: res.reason };
+    if (res.status === 'OK') candidates.add(res.pkHeader);
+  } else if (targetTab === 'AuditLog' && typeof KS_AUDIT_LOG_REQUIRED_HEADERS !== 'undefined') {
+    const res = ksExtractRequiredHeaderPk_('KS_AUDIT_LOG_REQUIRED_HEADERS', KS_AUDIT_LOG_REQUIRED_HEADERS);
+    if (res.status === 'ERROR') return { ok: false, pkHeader: null, reason: res.reason };
+    if (res.status === 'OK') candidates.add(res.pkHeader);
   }
 
-  // Source 3: KS_B1_CFG.TABLES (apps_script/KS_Phase3_Batch1A_1D_Master_Preflight_v1_0.js)
-  if (typeof KS_B1_CFG !== 'undefined' && KS_B1_CFG && Array.isArray(KS_B1_CFG.TABLES)) {
-    for (let i = 0; i < KS_B1_CFG.TABLES.length; i++) {
-      const entry = KS_B1_CFG.TABLES[i];
-      if (entry && entry.name === targetTab && Array.isArray(entry.required) && entry.required[0]) {
-        const pkCandidate = String(entry.required[0]).trim();
-        if (Array.isArray(entry.unique) && entry.unique.includes(pkCandidate)) {
-          candidates.add(pkCandidate);
-        }
-      }
-    }
+  // Source 3: KS_P3.TABLES[targetTab].idHeader (apps_script/Phase3_Integrated_Master_Data_v1_0.js)
+  if (
+    typeof KS_P3 !== 'undefined' &&
+    KS_P3 &&
+    KS_P3.TABLES &&
+    Object.prototype.hasOwnProperty.call(KS_P3.TABLES, targetTab)
+  ) {
+    const res = ksExtractContractIdHeader_('KS_P3.TABLES.' + targetTab, KS_P3.TABLES[targetTab]);
+    if (res.status === 'ERROR') return { ok: false, pkHeader: null, reason: res.reason };
+    if (res.status === 'OK') candidates.add(res.pkHeader);
   }
 
-  // Source 4: Authoritative workbook field dictionary (DBV5_FIELD_DICTIONARY_3074)
-  if (!dictCacheRef.loaded) {
-    dictCacheRef.data = ksLoadDictionaryPrimaryKeyMap_(ss);
-    dictCacheRef.loaded = true;
-  }
-  const dictInfo = dictCacheRef.data;
-  if (dictInfo.error && candidates.size === 0) {
-    return { ok: false, pkHeader: null, reason: dictInfo.error };
-  }
-  if (dictInfo.available && Array.isArray(dictInfo.byTable[targetTab])) {
-    const dictPks = dictInfo.byTable[targetTab];
-    if (dictPks.length > 1) {
-      return {
-        ok: false,
-        pkHeader: null,
-        reason: 'AMBIGUOUS_DICTIONARY_PRIMARY_KEY(' + dictPks.join(',') + ')'
-      };
-    }
-    if (dictPks.length === 1) {
-      candidates.add(dictPks[0]);
-    }
+  // Source 4: KS_P2_TABLES[targetTab].idHeader (apps_script/Phase2_MasterData.js)
+  if (
+    typeof KS_P2_TABLES !== 'undefined' &&
+    KS_P2_TABLES &&
+    Object.prototype.hasOwnProperty.call(KS_P2_TABLES, targetTab)
+  ) {
+    const res = ksExtractContractIdHeader_('KS_P2_TABLES.' + targetTab, KS_P2_TABLES[targetTab]);
+    if (res.status === 'ERROR') return { ok: false, pkHeader: null, reason: res.reason };
+    if (res.status === 'OK') candidates.add(res.pkHeader);
   }
 
   if (candidates.size === 0) {
@@ -429,7 +458,7 @@ function ksResolveTargetPrimaryKeyHeader_(ss, targetTab, dictCacheRef) {
 }
 
 /**
- * Indexes ONLY the resolved primary-key column of targetSheet (never foreign-key columns).
+ * Indexes ONLY the resolved primary-key column of targetSheet (never foreign-key or alternate unique columns).
  * Fails closed via ksGetHeaderMap_ if the primary-key header is missing or headers are malformed.
  */
 function ksBuildTargetPrimaryKeyIndex_(targetSheet, pkHeader) {
@@ -563,7 +592,6 @@ function ksValidateIdAllocationsIntegrity_(ss) {
     });
 
     // Read-only caches for target sheets, schema primary-key resolution, and primary-key ID sets
-    const dictCacheRef = { loaded: false, data: null };
     const targetSheetCache = Object.create(null);
     const targetPkCache = Object.create(null);
     const targetIdIndexCache = Object.create(null);
@@ -660,9 +688,9 @@ function ksValidateIdAllocationsIntegrity_(ss) {
         if (!targetSheet) {
           baseResult.errors.push('ROW_' + rowNum + ':MISSING_TARGET_SHEET:' + targetTab);
         } else if (allocatedId && isKnownTab && !isBusinessTx) {
-          // 6. Schema-aware primary-key resolution & verification (never treats foreign keys as PKs)
+          // 6. Authoritative code-contract primary-key resolution & verification (never treats FKs or bare UNIQUE fields as PKs)
           if (!Object.prototype.hasOwnProperty.call(targetPkCache, targetTab)) {
-            targetPkCache[targetTab] = ksResolveTargetPrimaryKeyHeader_(ss, targetTab, dictCacheRef);
+            targetPkCache[targetTab] = ksResolveTargetPrimaryKeyHeader_(targetTab);
           }
           const pkRes = targetPkCache[targetTab];
           if (!pkRes.ok) {
