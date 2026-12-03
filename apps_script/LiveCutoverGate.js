@@ -4,7 +4,7 @@
  */
 
 const KS_TRANSACTION_TABLES_TO_VERIFY_CLEAN = Object.freeze([
-  'IdAllocations', 'ExceptionRegister',
+  'ExceptionRegister',
   'PurchaseRequisitions', 'SupplierQuotations', 'IncomingQualityChecks',
   'InventoryLots', 'InventoryMovements', 'InventoryBalances', 'StockReservations',
   'StockTransfers', 'StockCounts', 'StockAdjustments', 'DamagedStock', 'ExpiredStock', 'QuarantineStock',
@@ -205,8 +205,340 @@ function ksDeleteUnwantedTabs(tabNamesToDelete, confirmationPhrase) {
   return { success: true, deleted: deleted, skipped: skipped };
 }
 
+function ksMaskAllocationIdentifier_(value) {
+  const clean = String(value == null ? '' : value).trim();
+  if (!clean) return '';
+  const parts = clean.split('-');
+  if (parts.length >= 2) {
+    const tail = parts[parts.length - 1];
+    const suffix = tail.length > 3 ? tail.slice(-3) : tail;
+    return parts.slice(0, -1).join('-') + '-***' + suffix;
+  }
+  return '***' + (clean.length > 3 ? clean.slice(-3) : clean);
+}
+
+function ksIsValidAllocationTimestamp_(rawVal) {
+  if (rawVal instanceof Date) {
+    return !isNaN(rawVal.getTime());
+  }
+  if (typeof rawVal !== 'string') {
+    return false;
+  }
+  const s = rawVal.trim();
+  if (!s) return false;
+  const isoMatch = s.match(
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|([+-])(\d{2}):?(\d{2}))?)?$/
+  );
+  if (!isoMatch) return false;
+  const year = parseInt(isoMatch[1], 10);
+  const month = parseInt(isoMatch[2], 10);
+  const day = parseInt(isoMatch[3], 10);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+
+  // Guard against calendar rollover (e.g., 2026-02-31 rolling into March)
+  const calCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calCheck.getUTCFullYear() !== year ||
+    calCheck.getUTCMonth() + 1 !== month ||
+    calCheck.getUTCDate() !== day
+  ) {
+    return false;
+  }
+
+  if (isoMatch[4] !== undefined) {
+    const hour = parseInt(isoMatch[4], 10);
+    const minute = parseInt(isoMatch[5], 10);
+    const second = parseInt(isoMatch[6], 10);
+    if (hour > 23 || minute > 59 || second > 59) return false;
+  }
+  if (isoMatch[9] !== undefined) {
+    const tzHour = parseInt(isoMatch[9], 10);
+    const tzMin = parseInt(isoMatch[10], 10);
+    if (tzHour > 23 || tzMin > 59) return false;
+  }
+
+  return !isNaN(Date.parse(s));
+}
+
+function ksBuildTargetRecordIdIndex_(targetSheet) {
+  const indexSet = new Set();
+  if (!targetSheet) return indexSet;
+  const lastRow = targetSheet.getLastRow();
+  const lastCol = targetSheet.getLastColumn();
+  if (lastRow <= 1 || lastCol <= 0) return indexSet;
+
+  const headers = targetSheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h == null ? '' : h).trim());
+  const idCols = [];
+  headers.forEach((h, i) => {
+    if (i === 0 || /_id$/i.test(h)) {
+      idCols.push(i);
+    }
+  });
+  if (idCols.length === 0) idCols.push(0);
+
+  const dataRows = targetSheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  for (let r = 0; r < dataRows.length; r++) {
+    for (let c = 0; c < idCols.length; c++) {
+      const cell = String(dataRows[r][idCols[c]] == null ? '' : dataRows[r][idCols[c]]).trim();
+      if (cell) indexSet.add(cell);
+    }
+  }
+  return indexSet;
+}
+
+/**
+ * Strictly read-only, fail-closed integrity validator for the IdAllocations governance ledger.
+ * Enforces Mission 29B-1B Owner Policy & POL-002 (preserve existing allocations, never mutate or recycle):
+ *  - Missing sheet or invalid headers => BLOCKING ERROR
+ *  - Canonical ALLOC-0000001 format (7-9 digits, >= 1) => accepted
+ *  - Legacy 10-13 digit epoch ALLOC-<epoch> format => BLOCKING ERROR (preserved untouched)
+ *  - Duplicate allocation_id, allocated_id, or nonce => BLOCKING ERROR (nonce values never disclosed)
+ *  - Missing required fields or invalid timestamp => BLOCKING ERROR
+ *  - Unknown target tab, missing target sheet, or ID prefix mismatch => BLOCKING ERROR
+ *  - Allocation referencing a business transaction table in clean baseline => BLOCKING ERROR
+ *  - Missing target record alone => Owner-review warning (does not invalidate reserved IDs)
+ */
+function ksValidateIdAllocationsIntegrity_(ss) {
+  const baseResult = {
+    valid: false,
+    status: 'VERIFICATION_ERROR',
+    tab_name: (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.TABS && KS_CONFIG.TABS.ID_ALLOCATIONS)
+      ? KS_CONFIG.TABS.ID_ALLOCATIONS
+      : 'IdAllocations',
+    row_count: 0,
+    blocking_issue_count: 0,
+    legacy_id_count: 0,
+    duplicate_allocation_id_count: 0,
+    duplicate_allocated_id_count: 0,
+    duplicate_nonce_count: 0,
+    missing_target_record_warning_count: 0,
+    summary_by_tab: {},
+    errors: [],
+    warnings: [],
+    write_operations_performed: false
+  };
+
+  try {
+    if (!ss || typeof ss.getSheetByName !== 'function') {
+      baseResult.errors.push('INVALID_SPREADSHEET_HANDLE');
+      baseResult.blocking_issue_count = baseResult.errors.length;
+      return baseResult;
+    }
+
+    const allocTabName = baseResult.tab_name;
+    const sheet = ss.getSheetByName(allocTabName);
+    if (!sheet) {
+      baseResult.status = 'INVALID';
+      baseResult.errors.push('MISSING_TAB:' + allocTabName);
+      baseResult.blocking_issue_count = baseResult.errors.length;
+      return baseResult;
+    }
+
+    const requiredHeaders = (
+      typeof KS_CONFIG !== 'undefined' &&
+      KS_CONFIG.REQUIRED_HEADERS &&
+      Array.isArray(KS_CONFIG.REQUIRED_HEADERS.IdAllocations)
+    )
+      ? KS_CONFIG.REQUIRED_HEADERS.IdAllocations
+      : ['allocation_id', 'tab_name', 'allocated_id', 'nonce', 'created_at'];
+
+    let headerMap;
+    let columnCount;
+    try {
+      const parsed = ksGetHeaderMap_(sheet, requiredHeaders);
+      headerMap = parsed.headerMap;
+      columnCount = parsed.columnCount;
+    } catch (headerErr) {
+      baseResult.status = 'INVALID';
+      baseResult.errors.push('INVALID_HEADERS:' + String(headerErr && headerErr.message ? headerErr.message : headerErr));
+      baseResult.blocking_issue_count = baseResult.errors.length;
+      return baseResult;
+    }
+
+    const lastRow = sheet.getLastRow();
+    if (lastRow <= 1) {
+      baseResult.valid = true;
+      baseResult.status = 'EMPTY_VALID';
+      baseResult.row_count = 0;
+      baseResult.blocking_issue_count = 0;
+      return baseResult;
+    }
+
+    const rows = sheet.getRange(2, 1, lastRow - 1, columnCount).getValues();
+    baseResult.row_count = rows.length;
+
+    const idxAllocId = headerMap['allocation_id'] - 1;
+    const idxTabName = headerMap['tab_name'] - 1;
+    const idxAllocatedId = headerMap['allocated_id'] - 1;
+    const idxNonce = headerMap['nonce'] - 1;
+    const idxCreatedAt = headerMap['created_at'] - 1;
+
+    const idPrefixes = (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.ID_PREFIXES) ? KS_CONFIG.ID_PREFIXES : {};
+    const businessTxSet = new Set(KS_TRANSACTION_TABLES_TO_VERIFY_CLEAN);
+
+    // First pass: frequency counts (never expose raw nonce values in output)
+    const allocIdCounts = Object.create(null);
+    const allocatedIdCounts = Object.create(null);
+    const nonceCounts = Object.create(null);
+
+    for (let i = 0; i < rows.length; i++) {
+      const allocId = String(rows[i][idxAllocId] == null ? '' : rows[i][idxAllocId]).trim();
+      const allocatedId = String(rows[i][idxAllocatedId] == null ? '' : rows[i][idxAllocatedId]).trim();
+      const nonce = String(rows[i][idxNonce] == null ? '' : rows[i][idxNonce]).trim();
+
+      if (allocId) allocIdCounts[allocId] = (allocIdCounts[allocId] || 0) + 1;
+      if (allocatedId) allocatedIdCounts[allocatedId] = (allocatedIdCounts[allocatedId] || 0) + 1;
+      if (nonce) nonceCounts[nonce] = (nonceCounts[nonce] || 0) + 1;
+    }
+
+    Object.keys(allocIdCounts).forEach(k => {
+      if (allocIdCounts[k] > 1) baseResult.duplicate_allocation_id_count++;
+    });
+    Object.keys(allocatedIdCounts).forEach(k => {
+      if (allocatedIdCounts[k] > 1) baseResult.duplicate_allocated_id_count++;
+    });
+    Object.keys(nonceCounts).forEach(k => {
+      if (nonceCounts[k] > 1) baseResult.duplicate_nonce_count++;
+    });
+
+    // Read-only cache of target sheets and their primary ID sets
+    const targetSheetCache = Object.create(null);
+    const targetIdIndexCache = Object.create(null);
+
+    for (let i = 0; i < rows.length; i++) {
+      const rowNum = i + 2;
+      const allocId = String(rows[i][idxAllocId] == null ? '' : rows[i][idxAllocId]).trim();
+      const targetTab = String(rows[i][idxTabName] == null ? '' : rows[i][idxTabName]).trim();
+      const allocatedId = String(rows[i][idxAllocatedId] == null ? '' : rows[i][idxAllocatedId]).trim();
+      const nonce = String(rows[i][idxNonce] == null ? '' : rows[i][idxNonce]).trim();
+      const createdAtRaw = rows[i][idxCreatedAt];
+      const createdAtMissing = (
+        createdAtRaw === null ||
+        createdAtRaw === undefined ||
+        (typeof createdAtRaw === 'string' && createdAtRaw.trim() === '')
+      );
+
+      if (targetTab) {
+        baseResult.summary_by_tab[targetTab] = (baseResult.summary_by_tab[targetTab] || 0) + 1;
+      }
+
+      // 1. Required fields check
+      const missingFields = [];
+      if (!allocId) missingFields.push('allocation_id');
+      if (!targetTab) missingFields.push('tab_name');
+      if (!allocatedId) missingFields.push('allocated_id');
+      if (!nonce) missingFields.push('nonce');
+      if (createdAtMissing) missingFields.push('created_at');
+      if (missingFields.length > 0) {
+        baseResult.errors.push('ROW_' + rowNum + ':MISSING_REQUIRED_FIELDS:' + missingFields.join(','));
+      }
+
+      // 2. Allocation ID format check (Canonical ALLOC-0000001 vs Legacy 10-13 digit epoch)
+      if (allocId) {
+        const legacyMatch = allocId.match(/^ALLOC-(\d{10,13})$/);
+        const canonicalMatch = allocId.match(/^ALLOC-(\d{7,9})$/);
+        if (legacyMatch) {
+          baseResult.legacy_id_count++;
+          baseResult.errors.push(
+            'ROW_' + rowNum + ':LEGACY_EPOCH_ALLOCATION_ID:' + ksMaskAllocationIdentifier_(allocId)
+          );
+        } else if (!canonicalMatch || parseInt(canonicalMatch[1], 10) < 1) {
+          baseResult.errors.push(
+            'ROW_' + rowNum + ':INVALID_ALLOCATION_ID_FORMAT:' + ksMaskAllocationIdentifier_(allocId)
+          );
+        }
+      }
+
+      // 3. Duplicate checks (never expose raw nonce)
+      if (allocId && allocIdCounts[allocId] > 1) {
+        baseResult.errors.push(
+          'ROW_' + rowNum + ':DUPLICATE_ALLOCATION_ID:' + ksMaskAllocationIdentifier_(allocId)
+        );
+      }
+      if (allocatedId && allocatedIdCounts[allocatedId] > 1) {
+        baseResult.errors.push(
+          'ROW_' + rowNum + ':DUPLICATE_ALLOCATED_ID:' + ksMaskAllocationIdentifier_(allocatedId)
+        );
+      }
+      if (nonce && nonceCounts[nonce] > 1) {
+        baseResult.errors.push('ROW_' + rowNum + ':DUPLICATE_NONCE');
+      }
+
+      // 4. Timestamp validity check
+      if (!createdAtMissing && !ksIsValidAllocationTimestamp_(createdAtRaw)) {
+        baseResult.errors.push('ROW_' + rowNum + ':INVALID_TIMESTAMP');
+      }
+
+      // 5. Target tab registration, prefix consistency, business tx gate, and sheet existence
+      if (targetTab) {
+        const isKnownTab = Object.prototype.hasOwnProperty.call(idPrefixes, targetTab);
+        if (!isKnownTab) {
+          baseResult.errors.push('ROW_' + rowNum + ':UNKNOWN_TARGET_TAB:' + targetTab);
+        } else {
+          const expectedPrefix = idPrefixes[targetTab];
+          if (allocatedId && !allocatedId.startsWith(expectedPrefix + '-')) {
+            baseResult.errors.push(
+              'ROW_' + rowNum + ':PREFIX_MISMATCH(tab=' + targetTab + ',expected=' + expectedPrefix + '-)'
+            );
+          }
+        }
+
+        if (businessTxSet.has(targetTab)) {
+          baseResult.errors.push(
+            'ROW_' + rowNum + ':BUSINESS_TRANSACTION_ALLOCATION_IN_CLEAN_BASELINE:' + targetTab
+          );
+        }
+
+        if (!Object.prototype.hasOwnProperty.call(targetSheetCache, targetTab)) {
+          targetSheetCache[targetTab] = ss.getSheetByName(targetTab);
+        }
+        const targetSheet = targetSheetCache[targetTab];
+        if (!targetSheet) {
+          baseResult.errors.push('ROW_' + rowNum + ':MISSING_TARGET_SHEET:' + targetTab);
+        } else if (allocatedId && isKnownTab) {
+          // 6. Missing target record alone => Owner-review warning (POL-002: reserved IDs never recycled)
+          if (!Object.prototype.hasOwnProperty.call(targetIdIndexCache, targetTab)) {
+            targetIdIndexCache[targetTab] = ksBuildTargetRecordIdIndex_(targetSheet);
+          }
+          if (!targetIdIndexCache[targetTab].has(allocatedId)) {
+            baseResult.missing_target_record_warning_count++;
+            baseResult.warnings.push(
+              'ROW_' + rowNum + ':MISSING_TARGET_RECORD_OWNER_REVIEW(tab=' + targetTab +
+              ',allocated_id=' + ksMaskAllocationIdentifier_(allocatedId) + ')'
+            );
+          }
+        }
+      }
+    }
+
+    baseResult.blocking_issue_count = baseResult.errors.length;
+    baseResult.valid = (baseResult.errors.length === 0);
+    baseResult.status = baseResult.valid ? 'VALID' : 'INVALID';
+    return baseResult;
+  } catch (err) {
+    baseResult.valid = false;
+    baseResult.status = 'VERIFICATION_ERROR';
+    baseResult.errors.push('VERIFICATION_ERROR:' + String(err && err.message ? err.message : err));
+    baseResult.blocking_issue_count = baseResult.errors.length;
+    return baseResult;
+  }
+}
+
+/**
+ * Standalone Owner-only read-only IdAllocations integrity check.
+ */
+function ksVerifyIdAllocationsIntegrity() {
+  ksRequireRole_([KS_ROLES.OWNER_ADMIN], 'ksVerifyIdAllocationsIntegrity');
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const result = ksValidateIdAllocationsIntegrity_(ss);
+  Logger.log('=== ID ALLOCATIONS INTEGRITY AUDIT ===');
+  Logger.log(JSON.stringify(result, null, 2));
+  return result;
+}
+
 /**
  * 4. Read-only Phase H Pre-Go-Live Audit (POL-017).
+ * Separates 0-row business transaction table checks from IdAllocations governance integrity validation.
  */
 function ksVerifyCleanLiveBaseline() {
   const ctx = ksRequireRole_([KS_ROLES.OWNER_ADMIN], 'ksVerifyCleanLiveBaseline');
@@ -225,14 +557,19 @@ function ksVerifyCleanLiveBaseline() {
     }
   });
 
+  const idAllocationsIntegrity = ksValidateIdAllocationsIntegrity_(ss);
+  const businessTablesClean = (dirtyTables.length === 0);
+
   const userSheet = ss.getSheetByName(KS_CONFIG.TABS.USERS);
   const activeUserRows = userSheet ? Math.max(0, userSheet.getLastRow() - 1) : 0;
 
-  const isClean = (dirtyTables.length === 0);
+  const isClean = businessTablesClean && (idAllocationsIntegrity.valid === true);
   const report = {
     checked_at: ksNowIso_(),
     checked_by: ctx.user_id,
     clean_transaction_baseline: isClean,
+    business_transaction_tables_clean: businessTablesClean,
+    id_allocations_integrity: idAllocationsIntegrity,
     configured_users_count: activeUserRows,
     dirty_or_missing_tables: dirtyTables
   };
@@ -336,10 +673,26 @@ function ksRecordOwnerGoLiveSignOff(backupFileId, caSignOffRef) {
 
   const baseline = ksVerifyCleanLiveBaseline();
   if (!baseline.clean_transaction_baseline) {
+    const failureDetails = [];
+    if (baseline.dirty_or_missing_tables && baseline.dirty_or_missing_tables.length > 0) {
+      failureDetails.push(
+        'dirty/missing transaction tables (' +
+        baseline.dirty_or_missing_tables.map(t => t.tab + ':' + t.issue).join(', ') +
+        ')'
+      );
+    }
+    if (baseline.id_allocations_integrity && !baseline.id_allocations_integrity.valid) {
+      const allocErrors = baseline.id_allocations_integrity.errors || [];
+      const preview = allocErrors.slice(0, 5).join('; ') + (allocErrors.length > 5 ? '; ...' : '');
+      failureDetails.push(
+        'IdAllocations integrity failures (' +
+        allocErrors.length + ' blocking issue(s): ' + preview + ')'
+      );
+    }
     throw new Error(
-      'GO-LIVE BLOCKED (POL-017): Workbook contains non-empty transaction tables (' +
-      baseline.dirty_or_missing_tables.map(t => t.tab).join(', ') +
-      '). Deploy to a clean 0-row production copy first.'
+      'GO-LIVE BLOCKED (POL-017): Baseline verification failed due to ' +
+      (failureDetails.length > 0 ? failureDetails.join(' AND ') : 'baseline integrity check failure') +
+      '. Resolve all blocking issues on a clean 0-row production copy before Go-Live.'
     );
   }
 
