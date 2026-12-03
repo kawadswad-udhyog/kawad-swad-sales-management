@@ -19,6 +19,33 @@ const KS_TRANSACTION_TABLES_TO_VERIFY_CLEAN = Object.freeze([
   'LeaveRecords', 'OvertimeRecords', 'SalaryPayments', 'EmployeeAdvances'
 ]);
 
+/**
+ * Explicit business-transaction allocation denylist for clean pre-Go-Live baseline validation.
+ * Deliberately excludes governance tables such as ExceptionRegister, AuditLog, IdAllocations,
+ * and DocumentRegister (classified under DB-15 Governance in Config.js and SchemaRegistry.js).
+ */
+const KS_BUSINESS_TRANSACTION_ALLOCATION_DENYLIST = Object.freeze([
+  // Procurement & Inventory transactions (DB-02, DB-03, DB-07)
+  'PurchaseRequisitions', 'SupplierQuotations', 'IncomingQualityChecks',
+  'InventoryLots', 'InventoryMovements', 'InventoryBalances', 'StockReservations',
+  'StockTransfers', 'StockTransferItems', 'StockCounts', 'StockCountLines',
+  'StockAdjustments', 'DamagedStock', 'ExpiredStock', 'QuarantineStock',
+  // Manufacturing, Quality & Packaging transactions (DB-04, DB-05, DB-06)
+  'ProductionPlans', 'ProductionOrders', 'ProductionBatches',
+  'MaterialIssues', 'MaterialConsumption', 'ProductionOutputs', 'ProcessLosses',
+  'ProductionWorkerEntries', 'InProcessQualityChecks', 'FinishedGoodsQualityChecks',
+  'HoldReleaseRecords', 'PackagingPlans', 'PackagingBatches', 'PackagingOutputs', 'PackagingLosses',
+  // Sales & Distribution transactions (DB-08, DB-09)
+  'SalesOrders', 'SalesOrderItems', 'SalesInvoices', 'SalesInvoiceItems',
+  'CustomerPayments', 'CustomerPaymentAllocations', 'OrderStatusHistory',
+  'OrderCancellations', 'SalesReturns', 'SalesReturnItems', 'CreditNotes',
+  'Shipments', 'ShipmentItems', 'DeliveryTracking', 'DeliveryProof',
+  // Accounting, Payments & Payroll transactions (DB-10, DB-11, DB-12)
+  'JournalEntries', 'JournalEntryLines', 'GeneralLedger', 'BankTransactions',
+  'SupplierPayments', 'PaymentAllocations',
+  'LeaveRecords', 'OvertimeRecords', 'SalaryPayments', 'EmployeeAdvances'
+]);
+
 const KS_PROTECTED_SYSTEM_AND_REPORT_TABS = Object.freeze([
   'START_HERE',
   'DBV5_FIELD_DICTIONARY_3074',
@@ -260,28 +287,162 @@ function ksIsValidAllocationTimestamp_(rawVal) {
   return !isNaN(Date.parse(s));
 }
 
-function ksBuildTargetRecordIdIndex_(targetSheet) {
+/**
+ * Read-only loader for primary-key definitions from the workbook's authoritative
+ * DBV5_FIELD_DICTIONARY_3074 tab (as defined in DictionaryHydrator.js).
+ * Selects only fields marked UNIQUE / PRIMARY KEY that are not foreign-key relationships.
+ */
+function ksLoadDictionaryPrimaryKeyMap_(ss) {
+  const dictTabName = (typeof KS_DICTIONARY_TAB === 'string' && KS_DICTIONARY_TAB)
+    ? KS_DICTIONARY_TAB
+    : 'DBV5_FIELD_DICTIONARY_3074';
+  const dictSheet = ss.getSheetByName(dictTabName);
+  if (!dictSheet) {
+    return { available: false, byTable: Object.create(null), error: null };
+  }
+
+  let parsed;
+  try {
+    parsed = ksGetHeaderMap_(dictSheet, ['Table', 'Position', 'Field', 'Uniqueness']);
+  } catch (err) {
+    return {
+      available: false,
+      byTable: Object.create(null),
+      error: 'DICTIONARY_HEADERS_INVALID:' + String(err && err.message ? err.message : err)
+    };
+  }
+
+  const lastRow = dictSheet.getLastRow();
+  const byTable = Object.create(null);
+  if (lastRow <= 1) {
+    return { available: true, byTable: byTable, error: null };
+  }
+
+  const hm = parsed.headerMap;
+  const idxTable = hm['Table'] - 1;
+  const idxField = hm['Field'] - 1;
+  const idxUniqueness = hm['Uniqueness'] - 1;
+  const idxRel = Object.prototype.hasOwnProperty.call(hm, 'Relationship note')
+    ? hm['Relationship note'] - 1
+    : -1;
+
+  const rows = dictSheet.getRange(2, 1, lastRow - 1, parsed.columnCount).getValues();
+  for (let i = 0; i < rows.length; i++) {
+    const tName = String(rows[i][idxTable] == null ? '' : rows[i][idxTable]).trim();
+    const fName = String(rows[i][idxField] == null ? '' : rows[i][idxField]).trim();
+    const uniq = String(rows[i][idxUniqueness] == null ? '' : rows[i][idxUniqueness]).trim().toUpperCase();
+    const rel = idxRel >= 0 ? String(rows[i][idxRel] == null ? '' : rows[i][idxRel]).trim() : '';
+
+    if (!tName || !fName) continue;
+    const isPkUniqueness = (uniq === 'UNIQUE' || uniq === 'PRIMARY KEY' || uniq === 'PRIMARY_KEY' || uniq === 'PK');
+    const isForeignKeyNote = /validate parent existence|foreign[\s_-]*key/i.test(rel);
+    if (!isPkUniqueness || isForeignKeyNote) continue;
+
+    if (!byTable[tName]) byTable[tName] = [];
+    if (!byTable[tName].includes(fName)) {
+      byTable[tName].push(fName);
+    }
+  }
+
+  return { available: true, byTable: byTable, error: null };
+}
+
+/**
+ * Resolves the authoritative primary-key header for a target table strictly from
+ * repository schema sources (KS_CONFIG.REQUIRED_HEADERS, BootstrapOwnerHandler required
+ * headers, KS_B1_CFG.TABLES, and the workbook's DBV5_FIELD_DICTIONARY_3074).
+ * Never invents primary-key mappings and fails closed if unresolved, ambiguous, or conflicting.
+ */
+function ksResolveTargetPrimaryKeyHeader_(ss, targetTab, dictCacheRef) {
+  const candidates = new Set();
+
+  // Source 1: KS_CONFIG.REQUIRED_HEADERS (apps_script/Config.js)
+  if (
+    typeof KS_CONFIG !== 'undefined' &&
+    KS_CONFIG.REQUIRED_HEADERS &&
+    Array.isArray(KS_CONFIG.REQUIRED_HEADERS[targetTab]) &&
+    KS_CONFIG.REQUIRED_HEADERS[targetTab].length > 0
+  ) {
+    const cfgPk = String(KS_CONFIG.REQUIRED_HEADERS[targetTab][0] || '').trim();
+    if (cfgPk) candidates.add(cfgPk);
+  }
+
+  // Source 2: BootstrapOwnerHandler.js authoritative required header arrays
+  if (targetTab === 'Users' && typeof KS_USERS_REQUIRED_HEADERS !== 'undefined' && Array.isArray(KS_USERS_REQUIRED_HEADERS) && KS_USERS_REQUIRED_HEADERS[0]) {
+    candidates.add(String(KS_USERS_REQUIRED_HEADERS[0]).trim());
+  } else if (targetTab === 'AuthUsers' && typeof KS_AUTH_USERS_REQUIRED_HEADERS !== 'undefined' && Array.isArray(KS_AUTH_USERS_REQUIRED_HEADERS) && KS_AUTH_USERS_REQUIRED_HEADERS[0]) {
+    candidates.add(String(KS_AUTH_USERS_REQUIRED_HEADERS[0]).trim());
+  } else if (targetTab === 'AuditLog' && typeof KS_AUDIT_LOG_REQUIRED_HEADERS !== 'undefined' && Array.isArray(KS_AUDIT_LOG_REQUIRED_HEADERS) && KS_AUDIT_LOG_REQUIRED_HEADERS[0]) {
+    candidates.add(String(KS_AUDIT_LOG_REQUIRED_HEADERS[0]).trim());
+  } else if (targetTab === 'IdAllocations' && typeof KS_ID_ALLOCATIONS_REQUIRED_HEADERS !== 'undefined' && Array.isArray(KS_ID_ALLOCATIONS_REQUIRED_HEADERS) && KS_ID_ALLOCATIONS_REQUIRED_HEADERS[0]) {
+    candidates.add(String(KS_ID_ALLOCATIONS_REQUIRED_HEADERS[0]).trim());
+  }
+
+  // Source 3: KS_B1_CFG.TABLES (apps_script/KS_Phase3_Batch1A_1D_Master_Preflight_v1_0.js)
+  if (typeof KS_B1_CFG !== 'undefined' && KS_B1_CFG && Array.isArray(KS_B1_CFG.TABLES)) {
+    for (let i = 0; i < KS_B1_CFG.TABLES.length; i++) {
+      const entry = KS_B1_CFG.TABLES[i];
+      if (entry && entry.name === targetTab && Array.isArray(entry.required) && entry.required[0]) {
+        const pkCandidate = String(entry.required[0]).trim();
+        if (Array.isArray(entry.unique) && entry.unique.includes(pkCandidate)) {
+          candidates.add(pkCandidate);
+        }
+      }
+    }
+  }
+
+  // Source 4: Authoritative workbook field dictionary (DBV5_FIELD_DICTIONARY_3074)
+  if (!dictCacheRef.loaded) {
+    dictCacheRef.data = ksLoadDictionaryPrimaryKeyMap_(ss);
+    dictCacheRef.loaded = true;
+  }
+  const dictInfo = dictCacheRef.data;
+  if (dictInfo.error && candidates.size === 0) {
+    return { ok: false, pkHeader: null, reason: dictInfo.error };
+  }
+  if (dictInfo.available && Array.isArray(dictInfo.byTable[targetTab])) {
+    const dictPks = dictInfo.byTable[targetTab];
+    if (dictPks.length > 1) {
+      return {
+        ok: false,
+        pkHeader: null,
+        reason: 'AMBIGUOUS_DICTIONARY_PRIMARY_KEY(' + dictPks.join(',') + ')'
+      };
+    }
+    if (dictPks.length === 1) {
+      candidates.add(dictPks[0]);
+    }
+  }
+
+  if (candidates.size === 0) {
+    return { ok: false, pkHeader: null, reason: 'NO_AUTHORITATIVE_PRIMARY_KEY_DEFINITION' };
+  }
+  if (candidates.size > 1) {
+    return {
+      ok: false,
+      pkHeader: null,
+      reason: 'CONFLICTING_PRIMARY_KEY_SCHEMA(' + Array.from(candidates).join(',') + ')'
+    };
+  }
+
+  return { ok: true, pkHeader: Array.from(candidates)[0], reason: null };
+}
+
+/**
+ * Indexes ONLY the resolved primary-key column of targetSheet (never foreign-key columns).
+ * Fails closed via ksGetHeaderMap_ if the primary-key header is missing or headers are malformed.
+ */
+function ksBuildTargetPrimaryKeyIndex_(targetSheet, pkHeader) {
+  const { headerMap } = ksGetHeaderMap_(targetSheet, [pkHeader]);
+  const pkCol = headerMap[pkHeader];
   const indexSet = new Set();
-  if (!targetSheet) return indexSet;
   const lastRow = targetSheet.getLastRow();
-  const lastCol = targetSheet.getLastColumn();
-  if (lastRow <= 1 || lastCol <= 0) return indexSet;
+  if (lastRow <= 1) return indexSet;
 
-  const headers = targetSheet.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h == null ? '' : h).trim());
-  const idCols = [];
-  headers.forEach((h, i) => {
-    if (i === 0 || /_id$/i.test(h)) {
-      idCols.push(i);
-    }
-  });
-  if (idCols.length === 0) idCols.push(0);
-
-  const dataRows = targetSheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
-  for (let r = 0; r < dataRows.length; r++) {
-    for (let c = 0; c < idCols.length; c++) {
-      const cell = String(dataRows[r][idCols[c]] == null ? '' : dataRows[r][idCols[c]]).trim();
-      if (cell) indexSet.add(cell);
-    }
+  const pkValues = targetSheet.getRange(2, pkCol, lastRow - 1, 1).getValues();
+  for (let r = 0; r < pkValues.length; r++) {
+    const cell = String(pkValues[r][0] == null ? '' : pkValues[r][0]).trim();
+    if (cell) indexSet.add(cell);
   }
   return indexSet;
 }
@@ -374,7 +535,7 @@ function ksValidateIdAllocationsIntegrity_(ss) {
     const idxCreatedAt = headerMap['created_at'] - 1;
 
     const idPrefixes = (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.ID_PREFIXES) ? KS_CONFIG.ID_PREFIXES : {};
-    const businessTxSet = new Set(KS_TRANSACTION_TABLES_TO_VERIFY_CLEAN);
+    const businessTxSet = new Set(KS_BUSINESS_TRANSACTION_ALLOCATION_DENYLIST);
 
     // First pass: frequency counts (never expose raw nonce values in output)
     const allocIdCounts = Object.create(null);
@@ -401,8 +562,10 @@ function ksValidateIdAllocationsIntegrity_(ss) {
       if (nonceCounts[k] > 1) baseResult.duplicate_nonce_count++;
     });
 
-    // Read-only cache of target sheets and their primary ID sets
+    // Read-only caches for target sheets, schema primary-key resolution, and primary-key ID sets
+    const dictCacheRef = { loaded: false, data: null };
     const targetSheetCache = Object.create(null);
+    const targetPkCache = Object.create(null);
     const targetIdIndexCache = Object.create(null);
 
     for (let i = 0; i < rows.length; i++) {
@@ -483,7 +646,8 @@ function ksValidateIdAllocationsIntegrity_(ss) {
           }
         }
 
-        if (businessTxSet.has(targetTab)) {
+        const isBusinessTx = businessTxSet.has(targetTab);
+        if (isBusinessTx) {
           baseResult.errors.push(
             'ROW_' + rowNum + ':BUSINESS_TRANSACTION_ALLOCATION_IN_CLEAN_BASELINE:' + targetTab
           );
@@ -495,17 +659,46 @@ function ksValidateIdAllocationsIntegrity_(ss) {
         const targetSheet = targetSheetCache[targetTab];
         if (!targetSheet) {
           baseResult.errors.push('ROW_' + rowNum + ':MISSING_TARGET_SHEET:' + targetTab);
-        } else if (allocatedId && isKnownTab) {
-          // 6. Missing target record alone => Owner-review warning (POL-002: reserved IDs never recycled)
-          if (!Object.prototype.hasOwnProperty.call(targetIdIndexCache, targetTab)) {
-            targetIdIndexCache[targetTab] = ksBuildTargetRecordIdIndex_(targetSheet);
+        } else if (allocatedId && isKnownTab && !isBusinessTx) {
+          // 6. Schema-aware primary-key resolution & verification (never treats foreign keys as PKs)
+          if (!Object.prototype.hasOwnProperty.call(targetPkCache, targetTab)) {
+            targetPkCache[targetTab] = ksResolveTargetPrimaryKeyHeader_(ss, targetTab, dictCacheRef);
           }
-          if (!targetIdIndexCache[targetTab].has(allocatedId)) {
-            baseResult.missing_target_record_warning_count++;
-            baseResult.warnings.push(
-              'ROW_' + rowNum + ':MISSING_TARGET_RECORD_OWNER_REVIEW(tab=' + targetTab +
-              ',allocated_id=' + ksMaskAllocationIdentifier_(allocatedId) + ')'
+          const pkRes = targetPkCache[targetTab];
+          if (!pkRes.ok) {
+            baseResult.errors.push(
+              'ROW_' + rowNum + ':UNRESOLVED_TARGET_PRIMARY_KEY(tab=' + targetTab + ',reason=' + pkRes.reason + ')'
             );
+          } else {
+            if (!Object.prototype.hasOwnProperty.call(targetIdIndexCache, targetTab)) {
+              try {
+                targetIdIndexCache[targetTab] = {
+                  ok: true,
+                  ids: ksBuildTargetPrimaryKeyIndex_(targetSheet, pkRes.pkHeader),
+                  error: null
+                };
+              } catch (pkIndexErr) {
+                targetIdIndexCache[targetTab] = {
+                  ok: false,
+                  ids: null,
+                  error: String(pkIndexErr && pkIndexErr.message ? pkIndexErr.message : pkIndexErr)
+                };
+              }
+            }
+            const indexEntry = targetIdIndexCache[targetTab];
+            if (!indexEntry.ok) {
+              baseResult.errors.push(
+                'ROW_' + rowNum + ':TARGET_PRIMARY_KEY_HEADER_INVALID(tab=' + targetTab +
+                ',pk=' + pkRes.pkHeader + ',detail=' + indexEntry.error + ')'
+              );
+            } else if (!indexEntry.ids.has(allocatedId)) {
+              // Missing target record alone => Owner-review warning (POL-002: reserved IDs never recycled)
+              baseResult.missing_target_record_warning_count++;
+              baseResult.warnings.push(
+                'ROW_' + rowNum + ':MISSING_TARGET_RECORD_OWNER_REVIEW(tab=' + targetTab +
+                ',pk=' + pkRes.pkHeader + ',allocated_id=' + ksMaskAllocationIdentifier_(allocatedId) + ')'
+              );
+            }
           }
         }
       }

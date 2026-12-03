@@ -31,6 +31,7 @@ const SOURCE_FILES = [
   ['SafeWriter.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'SafeWriter.js'), 'utf8')],
   ['IdAllocator.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'IdAllocator.js'), 'utf8')],
   ['AuthAndMenu.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'AuthAndMenu.js'), 'utf8')],
+  ['BootstrapOwnerHandler.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'BootstrapOwnerHandler.js'), 'utf8')],
   ['LiveCutoverGate.js', fs.readFileSync(path.join(APPS_SCRIPT_DIR, 'LiveCutoverGate.js'), 'utf8')],
 ];
 
@@ -54,23 +55,37 @@ const ID_ALLOC_HEADERS = ['allocation_id', 'tab_name', 'allocated_id', 'nonce', 
 
 function makeValidTenAllocationFixture() {
   const usersRows = [
-    ['user_id', 'email', 'role', 'active', 'full_name'],
-    ['USR-20261128-00001', 'owner@kawadswad.in', 'OWNER_ADMIN', 'TRUE', 'Kawad Swad Owner'],
+    ['user_id', 'email', 'role', 'active', 'full_name', 'reporting_manager_id', 'salary_structure_id'],
+    ['USR-20261128-00001', 'owner@kawadswad.in', 'OWNER_ADMIN', 'TRUE', 'Kawad Swad Owner', '', ''],
   ];
   const authUsersRows = [
-    ['auth_user_id', 'user_id', 'email', 'active'],
-    ['AUTH-20261128-00001', 'USR-20261128-00001', 'owner@kawadswad.in', 'TRUE'],
+    ['auth_id', 'user_id', 'username', 'password_hash', 'role', 'active', 'created_at', 'must_change_password', 'sessions_revoked_at'],
+    ['AUTH-20261128-00001', 'USR-20261128-00001', 'owner', 'hash_redacted', 'OWNER_ADMIN', 'TRUE', '2026-11-28T10:00:01+05:30', 'FALSE', ''],
   ];
   const auditLogRows = [
-    ['audit_id', 'event_datetime', 'actor_user_id', 'action'],
-    ['AUD-20261128-00001', '2026-11-28T10:00:01+05:30', 'USR-20261128-00001', 'OWNER_BOOTSTRAPPED'],
-    ['AUD-20261128-00002', '2026-11-28T10:01:02+05:30', 'USR-20261128-00001', 'SYSTEM_CONFIG_INIT'],
-    ['AUD-20261128-00003', '2026-11-28T10:02:03+05:30', 'USR-20261128-00001', 'SCHEMA_VERIFIED'],
-    ['AUD-20261128-00004', '2026-11-28T10:03:04+05:30', 'USR-20261128-00001', 'BACKUP_REGISTERED'],
-    ['AUD-20261128-00005', '2026-11-28T10:04:05+05:30', 'USR-20261128-00001', 'ROLE_POLICY_VERIFIED'],
-    ['AUD-20261128-00006', '2026-11-28T10:05:06+05:30', 'USR-20261128-00001', 'BRIDGE_READY'],
-    ['AUD-20261128-00007', '2026-11-28T10:06:07+05:30', 'USR-20261128-00001', 'PREFLIGHT_COMPLETE'],
-    ['AUD-20261128-00008', '2026-11-28T10:07:08+05:30', 'USR-20261128-00001', 'CUTOVER_READY'],
+    ['audit_id', 'event_datetime', 'actor_user_id', 'action', 'entity_type', 'entity_id', 'field_changed', 'old_value', 'new_value', 'reason', 'approved_by_user_id', 'related_record_id'],
+    ['AUD-20261128-00001', '2026-11-28T10:00:01+05:30', 'USR-20261128-00001', 'OWNER_BOOTSTRAPPED', 'Users', 'USR-20261128-00001', '', '', '', '', 'USR-20261128-00001', ''],
+    ['AUD-20261128-00002', '2026-11-28T10:01:02+05:30', 'USR-20261128-00001', 'SYSTEM_CONFIG_INIT', 'SystemConfig', 'SYS-1', '', '', '', '', 'USR-20261128-00001', ''],
+    ['AUD-20261128-00003', '2026-11-28T10:02:03+05:30', 'USR-20261128-00001', 'SCHEMA_VERIFIED', 'WORKBOOK', 'WB-1', '', '', '', '', 'USR-20261128-00001', ''],
+    ['AUD-20261128-00004', '2026-11-28T10:03:04+05:30', 'USR-20261128-00001', 'BACKUP_REGISTERED', 'BackupRegister', 'BKP-1', '', '', '', '', 'USR-20261128-00001', ''],
+    ['AUD-20261128-00005', '2026-11-28T10:04:05+05:30', 'USR-20261128-00001', 'ROLE_POLICY_VERIFIED', 'Users', 'USR-20261128-00001', '', '', '', '', 'USR-20261128-00001', ''],
+    ['AUD-20261128-00006', '2026-11-28T10:05:06+05:30', 'USR-20261128-00001', 'BRIDGE_READY', 'WORKBOOK', 'WB-1', '', '', '', '', 'USR-20261128-00001', ''],
+    ['AUD-20261128-00007', '2026-11-28T10:06:07+05:30', 'USR-20261128-00001', 'PREFLIGHT_COMPLETE', 'WORKBOOK', 'WB-1', '', '', '', '', 'USR-20261128-00001', ''],
+    ['AUD-20261128-00008', '2026-11-28T10:07:08+05:30', 'USR-20261128-00001', 'CUTOVER_READY', 'WORKBOOK', 'WB-1', '', '', '', '', 'USR-20261128-00001', ''],
+  ];
+
+  const dictionaryRows = [
+    ['Table', 'Position', 'Field', 'Data type', 'Required rule', 'Uniqueness', 'Relationship note'],
+    ['Users', 1, 'user_id', 'TEXT', 'YES', 'UNIQUE', ''],
+    ['Users', 2, 'reporting_manager_id', 'TEXT', 'NO', '', 'See Relationships sheet; validate parent existence'],
+    ['AuthUsers', 1, 'auth_id', 'TEXT', 'YES', 'UNIQUE', ''],
+    ['AuthUsers', 2, 'user_id', 'TEXT', 'YES', '', 'See Relationships sheet; validate parent existence'],
+    ['AuditLog', 1, 'audit_id', 'TEXT', 'YES', 'UNIQUE', ''],
+    ['AuditLog', 3, 'actor_user_id', 'TEXT', 'YES', '', 'See Relationships sheet; validate parent existence'],
+    ['AuditLog', 12, 'related_record_id', 'TEXT', 'NO', '', 'See Relationships sheet; validate parent existence'],
+    ['IdAllocations', 1, 'allocation_id', 'TEXT', 'YES', 'UNIQUE', ''],
+    ['DocumentRegister', 1, 'document_id', 'TEXT', 'YES', 'UNIQUE', ''],
+    ['SalesOrders', 1, 'sales_order_id', 'TEXT', 'YES', 'UNIQUE', ''],
   ];
 
   const idAllocRows = [
@@ -92,10 +107,19 @@ function makeValidTenAllocationFixture() {
     AuthUsers: authUsersRows,
     AuditLog: auditLogRows,
     IdAllocations: idAllocRows,
+    DBV5_FIELD_DICTIONARY_3074: dictionaryRows,
   };
 
   for (const txTab of ALL_46_TX_TABLES) {
-    sheets[txTab] = [['record_id', 'created_at']];
+    if (txTab === 'ExceptionRegister') {
+      sheets[txTab] = [[
+        'exception_id', 'created_at', 'severity', 'source_function', 'tab_name',
+        'reference_id', 'error_message', 'payload_json', 'assigned_owner',
+        'due_date', 'status', 'resolution_notes', 'resolved_by', 'resolved_at',
+      ]];
+    } else {
+      sheets[txTab] = [['record_id', 'created_at']];
+    }
   }
 
   return sheets;
@@ -601,7 +625,7 @@ test('15. Missing target record alone produces Owner-review warning without inva
   assert.deepEqual(Array.from(integ.errors), []);
   assert.equal(integ.missing_target_record_warning_count, 1);
   assert.equal(integ.warnings.length, 1);
-  assert.ok(integ.warnings[0].includes('ROW_11:MISSING_TARGET_RECORD_OWNER_REVIEW(tab=AuditLog,allocated_id=AUD-20261128-***008)'));
+  assert.ok(integ.warnings[0].includes('ROW_11:MISSING_TARGET_RECORD_OWNER_REVIEW(tab=AuditLog,pk=audit_id,allocated_id=AUD-20261128-***008)'));
   assertZeroWrites('15');
 });
 
@@ -718,6 +742,221 @@ test('20. Standalone ksVerifyIdAllocationsIntegrity() validates cleanly for OWNE
   assert.equal(res.valid, true);
   assert.equal(res.row_count, 10);
   assertZeroWrites('20');
+});
+
+// 21. Review Issue 1: ExceptionRegister allocation is NOT misclassified as a business transaction allocation
+test('21. Issue 1: ExceptionRegister allocations are not rejected by business-transaction denylist while zero-row clean check remains preserved', () => {
+  const fixture = makeValidTenAllocationFixture();
+  fixture.IdAllocations.push([
+    'ALLOC-0000011',
+    'ExceptionRegister',
+    'EXC-20261128-00001',
+    'nonce-secret-011',
+    '2026-11-28T10:08:00+05:30',
+  ]);
+  const { ctx, assertZeroWrites } = createCutoverVm(fixture);
+
+  const cleanList = vm.runInContext('KS_TRANSACTION_TABLES_TO_VERIFY_CLEAN', ctx);
+  const denyList = vm.runInContext('KS_BUSINESS_TRANSACTION_ALLOCATION_DENYLIST', ctx);
+  assert.equal(cleanList.includes('ExceptionRegister'), true, 'ExceptionRegister must remain in zero-row baseline check list');
+  assert.equal(denyList.includes('ExceptionRegister'), false, 'ExceptionRegister must NOT be in business transaction allocation denylist');
+
+  const report = ctx.ksVerifyCleanLiveBaseline();
+  const integ = report.id_allocations_integrity;
+
+  assert.equal(report.business_transaction_tables_clean, true);
+  assert.equal(integ.valid, true, 'ExceptionRegister allocation must not be rejected as business transaction');
+  assert.equal(integ.blocking_issue_count, 0);
+  assert.deepEqual(Array.from(integ.errors), []);
+  assert.equal(report.clean_transaction_baseline, true);
+  assert.equal(integ.missing_target_record_warning_count, 1);
+  assert.ok(integ.warnings[0].includes('ROW_12:MISSING_TARGET_RECORD_OWNER_REVIEW(tab=ExceptionRegister,pk=exception_id,allocated_id=EXC-20261128-***001)'));
+  assertZeroWrites('21a');
+
+  // If ExceptionRegister physically contains a row, zero-row baseline check still flags it while IdAllocations PK lookup matches with 0 warnings
+  const fixtureWithExcRow = makeValidTenAllocationFixture();
+  fixtureWithExcRow.IdAllocations.push([
+    'ALLOC-0000011',
+    'ExceptionRegister',
+    'EXC-20261128-00001',
+    'nonce-secret-011',
+    '2026-11-28T10:08:00+05:30',
+  ]);
+  fixtureWithExcRow.ExceptionRegister.push([
+    'EXC-20261128-00001', '2026-11-28T10:08:00+05:30', 'LOW', 'test', 'Users', 'USR-20261128-00001',
+    'Sample', '{}', 'OWNER', '', 'OPEN', '', '', '',
+  ]);
+  const vmExc = createCutoverVm(fixtureWithExcRow);
+  const rExc = vmExc.ctx.ksVerifyCleanLiveBaseline();
+  assert.equal(rExc.business_transaction_tables_clean, false);
+  assert.equal(rExc.clean_transaction_baseline, false);
+  assert.equal(rExc.dirty_or_missing_tables[0].tab, 'ExceptionRegister');
+  assert.equal(rExc.id_allocations_integrity.valid, true);
+  assert.equal(rExc.id_allocations_integrity.missing_target_record_warning_count, 0);
+  vmExc.assertZeroWrites('21b');
+});
+
+// 22. Review Issue 1: Genuine business transaction allocations stay blocking and legacy epoch ID rules remain unchanged
+test('22. Issue 1: Genuine business transaction allocations (SalesOrders, JournalEntries, ProductionBatches) remain blocking and legacy epoch rules stay intact', () => {
+  const fixture = makeValidTenAllocationFixture();
+  fixture.ProductionBatches = [['production_id', 'created_at']];
+  fixture.IdAllocations.push(
+    ['ALLOC-0000011', 'SalesOrders', 'SO-20261128-00001', 'nonce-tx-1', '2026-11-28T10:08:00+05:30'],
+    ['ALLOC-0000012', 'JournalEntries', 'JV-20261128-00001', 'nonce-tx-2', '2026-11-28T10:08:01+05:30'],
+    ['ALLOC-0000013', 'ProductionBatches', 'PB-20261128-00001', 'nonce-tx-3', '2026-11-28T10:08:02+05:30'],
+    ['ALLOC-1732100000123', 'ExceptionRegister', 'EXC-20261128-00002', 'nonce-legacy-exc', '2026-11-28T10:08:03+05:30']
+  );
+  const { ctx, sheets, assertZeroWrites } = createCutoverVm(fixture);
+
+  const report = ctx.ksVerifyCleanLiveBaseline();
+  const integ = report.id_allocations_integrity;
+
+  assert.equal(report.clean_transaction_baseline, false);
+  assert.equal(integ.valid, false);
+  assert.ok(integ.errors.includes('ROW_12:BUSINESS_TRANSACTION_ALLOCATION_IN_CLEAN_BASELINE:SalesOrders'));
+  assert.ok(integ.errors.includes('ROW_13:BUSINESS_TRANSACTION_ALLOCATION_IN_CLEAN_BASELINE:JournalEntries'));
+  assert.ok(integ.errors.includes('ROW_14:BUSINESS_TRANSACTION_ALLOCATION_IN_CLEAN_BASELINE:ProductionBatches'));
+  assert.equal(integ.legacy_id_count, 1);
+  assert.ok(integ.errors.some((e) => e.includes('ROW_15:LEGACY_EPOCH_ALLOCATION_ID')));
+  assert.equal(sheets.get('IdAllocations')._rawData()[14][0], 'ALLOC-1732100000123');
+  assertZeroWrites('22');
+});
+
+// 23. Review Issue 2: Allocated ID appearing ONLY in a foreign-key column must NOT be treated as an existing target record
+test('23. Issue 2: Foreign-key-only occurrences in AuditLog, Users, and AuthUsers are NOT treated as existing primary-key records', () => {
+  const fixture = makeValidTenAllocationFixture();
+
+  // 23a. AuditLog: Remove AUD-20261128-00008 from PK column (audit_id), place ONLY in FK column (related_record_id) of row 1
+  fixture.AuditLog.pop();
+  fixture.AuditLog[1][11] = 'AUD-20261128-00008'; // related_record_id (FK)
+
+  // 23b. Users: Add allocation for USR-20261128-00002, place ONLY in FK column (reporting_manager_id) of row 1
+  fixture.Users[1][5] = 'USR-20261128-00002'; // reporting_manager_id (FK)
+  fixture.IdAllocations.push([
+    'ALLOC-0000011',
+    'Users',
+    'USR-20261128-00002',
+    'nonce-fk-user',
+    '2026-11-28T10:09:00+05:30',
+  ]);
+
+  // 23c. AuthUsers: Add allocation for AUTH-20261128-00002, place ONLY in FK column (user_id) of a second AuthUsers row with different auth_id
+  fixture.AuthUsers.push([
+    'AUTH-20261128-00099', 'AUTH-20261128-00002', 'other', 'hash', 'PA', 'TRUE', '2026-11-28T10:09:00+05:30', 'FALSE', '',
+  ]);
+  fixture.IdAllocations.push([
+    'ALLOC-0000012',
+    'AuthUsers',
+    'AUTH-20261128-00002',
+    'nonce-fk-auth',
+    '2026-11-28T10:09:01+05:30',
+  ]);
+
+  const { ctx, assertZeroWrites } = createCutoverVm(fixture);
+  const report = ctx.ksVerifyCleanLiveBaseline();
+  const integ = report.id_allocations_integrity;
+
+  assert.equal(integ.valid, true, 'Missing target records remain Owner-review warnings (POL-002)');
+  assert.equal(integ.missing_target_record_warning_count, 3, 'All 3 FK-only matches must be treated as missing PK records');
+  assert.ok(integ.warnings.some((w) => w.includes('ROW_11:MISSING_TARGET_RECORD_OWNER_REVIEW(tab=AuditLog,pk=audit_id,allocated_id=AUD-20261128-***008)')));
+  assert.ok(integ.warnings.some((w) => w.includes('ROW_12:MISSING_TARGET_RECORD_OWNER_REVIEW(tab=Users,pk=user_id,allocated_id=USR-20261128-***002)')));
+  assert.ok(integ.warnings.some((w) => w.includes('ROW_13:MISSING_TARGET_RECORD_OWNER_REVIEW(tab=AuthUsers,pk=auth_id,allocated_id=AUTH-20261128-***002)')));
+  assertZeroWrites('23');
+});
+
+// 24. Review Issue 2: Actual primary-key column contains allocated ID (including non-first PK column & dictionary resolution) => verification succeeds cleanly
+test('24. Issue 2: Allocated ID in resolved primary-key column succeeds with 0 warnings even when PK is not column 1', () => {
+  const fixture = makeValidTenAllocationFixture();
+  // DocumentRegister PK ('document_id') comes from DBV5_FIELD_DICTIONARY_3074 and is placed in column 2 (not column 1)
+  fixture.DocumentRegister = [
+    ['document_type', 'document_id', 'related_entity_id', 'document_title'],
+    ['LICENSE', 'DOC-20261128-00001', 'USR-20261128-00001', 'FSSAI Certificate'],
+  ];
+  fixture.IdAllocations.push([
+    'ALLOC-0000011',
+    'DocumentRegister',
+    'DOC-20261128-00001',
+    'nonce-doc-pk',
+    '2026-11-28T10:10:00+05:30',
+  ]);
+
+  const { ctx, assertZeroWrites } = createCutoverVm(fixture);
+  const report = ctx.ksVerifyCleanLiveBaseline();
+  const integ = report.id_allocations_integrity;
+
+  assert.equal(report.clean_transaction_baseline, true);
+  assert.equal(integ.valid, true);
+  assert.equal(integ.row_count, 11);
+  assert.equal(integ.blocking_issue_count, 0);
+  assert.equal(integ.missing_target_record_warning_count, 0);
+  assert.deepEqual(Array.from(integ.errors), []);
+  assert.deepEqual(Array.from(integ.warnings), []);
+  assertZeroWrites('24');
+});
+
+// 25. Review Issue 2: Unresolvable, ambiguous, conflicting, or missing physical PK header fails closed
+test('25. Issue 2: Unresolvable, ambiguous, conflicting, or missing target PK header fails closed with explicit validation error', () => {
+  // 25a. No authoritative PK definition for FactoryLocations (not in Config/Bootstrap and omitted from dictionary)
+  const fUnresolved = makeValidTenAllocationFixture();
+  fUnresolved.FactoryLocations = [['location_id', 'location_name'], ['FAC-20261128-00001', 'Main Plant']];
+  fUnresolved.IdAllocations.push([
+    'ALLOC-0000011',
+    'FactoryLocations',
+    'FAC-20261128-00001',
+    'nonce-fac-1',
+    '2026-11-28T10:11:00+05:30',
+  ]);
+  const vmA = createCutoverVm(fUnresolved);
+  const rA = vmA.ctx.ksVerifyCleanLiveBaseline();
+  assert.equal(rA.clean_transaction_baseline, false);
+  assert.equal(rA.id_allocations_integrity.valid, false);
+  assert.ok(rA.id_allocations_integrity.errors.includes('ROW_12:UNRESOLVED_TARGET_PRIMARY_KEY(tab=FactoryLocations,reason=NO_AUTHORITATIVE_PRIMARY_KEY_DEFINITION)'));
+  vmA.assertZeroWrites('25a');
+
+  // 25b. Ambiguous dictionary PK (two UNIQUE fields for DocumentRegister)
+  const fAmbig = makeValidTenAllocationFixture();
+  fAmbig.DocumentRegister = [['document_id', 'document_code'], ['DOC-20261128-00001', 'D1']];
+  fAmbig.DBV5_FIELD_DICTIONARY_3074.push(['DocumentRegister', 2, 'document_code', 'TEXT', 'YES', 'UNIQUE', '']);
+  fAmbig.IdAllocations.push([
+    'ALLOC-0000011',
+    'DocumentRegister',
+    'DOC-20261128-00001',
+    'nonce-doc-ambig',
+    '2026-11-28T10:11:01+05:30',
+  ]);
+  const vmB = createCutoverVm(fAmbig);
+  const rB = vmB.ctx.ksVerifyCleanLiveBaseline();
+  assert.equal(rB.clean_transaction_baseline, false);
+  assert.equal(rB.id_allocations_integrity.valid, false);
+  assert.ok(rB.id_allocations_integrity.errors.some((e) => e.includes('AMBIGUOUS_DICTIONARY_PRIMARY_KEY')));
+  vmB.assertZeroWrites('25b');
+
+  // 25c. Conflicting PK schema between dictionary and Config/Bootstrap for AuditLog
+  const fConflict = makeValidTenAllocationFixture();
+  fConflict.DBV5_FIELD_DICTIONARY_3074 = fConflict.DBV5_FIELD_DICTIONARY_3074.map((row) =>
+    row[0] === 'AuditLog' && row[2] === 'audit_id'
+      ? ['AuditLog', 1, 'wrong_audit_pk', 'TEXT', 'YES', 'UNIQUE', '']
+      : row
+  );
+  const vmC = createCutoverVm(fConflict);
+  const rC = vmC.ctx.ksVerifyCleanLiveBaseline();
+  assert.equal(rC.clean_transaction_baseline, false);
+  assert.equal(rC.id_allocations_integrity.valid, false);
+  assert.ok(rC.id_allocations_integrity.errors.some((e) => e.includes('CONFLICTING_PRIMARY_KEY_SCHEMA')));
+  vmC.assertZeroWrites('25c');
+
+  // 25d. Physical target sheet AuthUsers missing its authoritative PK header 'auth_id' (only has FK 'user_id')
+  const fMissingPkCol = makeValidTenAllocationFixture();
+  fMissingPkCol.AuthUsers = [
+    ['user_id', 'username', 'role'],
+    ['AUTH-20261128-00001', 'owner', 'OWNER_ADMIN'],
+  ];
+  const vmD = createCutoverVm(fMissingPkCol);
+  const rD = vmD.ctx.ksVerifyCleanLiveBaseline();
+  assert.equal(rD.clean_transaction_baseline, false);
+  assert.equal(rD.id_allocations_integrity.valid, false);
+  assert.ok(rD.id_allocations_integrity.errors.some((e) => e.includes('ROW_3:TARGET_PRIMARY_KEY_HEADER_INVALID(tab=AuthUsers,pk=auth_id')));
+  vmD.assertZeroWrites('25d');
 });
 
 let passed = 0;
