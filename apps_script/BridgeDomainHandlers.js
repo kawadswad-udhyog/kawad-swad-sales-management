@@ -154,19 +154,22 @@ const KS_BRIDGE_TABLE_PK_FIELDS = Object.freeze({
   WorkforcePayments: 'payment_id'
 });
 
+// Active bridge transaction state (set strictly during caller-locked ksDispatchBridgeDomainAction_ execution)
+let _KS_BRIDGE_ACTIVE_TX_ = null;
+
 /**
- * Caller-locked monotonic central ID allocator for all governed tables.
- * Scans BOTH IdAllocations and the target sheet's PK column to prevent
- * duplicate or recycled business IDs, and NEVER falls back to nonce.
+ * Caller-locked monotonic central ID allocator for all governed bridge tables.
+ * Delegates to the single authoritative `ksAllocateIdLocked_` when loaded, records every
+ * primary and child allocation into `txState.allocatedRecords`, and NEVER falls back to nonce.
  */
-function ksAllocateBridgeIdLocked_(targetTab, explicitPrefix, idFieldHint) {
+function ksAllocateBridgeIdLocked_(targetTab, explicitPrefix, idFieldHint, explicitAllocNonce) {
   if (!LockService.getScriptLock().hasLock()) {
     throw new Error('LOCK_OWNERSHIP_VIOLATION: ksAllocateBridgeIdLocked_ requires caller-held ScriptLock.');
   }
   const prefix = String(
     explicitPrefix ||
-    (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.ID_PREFIXES && KS_CONFIG.ID_PREFIXES[targetTab]) ||
     KS_BRIDGE_TABLE_ID_PREFIXES[targetTab] ||
+    (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.ID_PREFIXES && KS_CONFIG.ID_PREFIXES[targetTab]) ||
     ''
   ).trim().toUpperCase();
 
@@ -174,60 +177,107 @@ function ksAllocateBridgeIdLocked_(targetTab, explicitPrefix, idFieldHint) {
     throw new Error('UNAPPROVED_ID_PREFIX: No approved ID prefix configured for table "' + targetTab + '".');
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) {
-    throw new Error('SPREADSHEET_UNAVAILABLE: Active spreadsheet unavailable for ID allocation.');
+  const active = _KS_BRIDGE_ACTIVE_TX_;
+  let allocNonce = String(explicitAllocNonce || '').trim();
+  let isPrimary = false;
+  if (!allocNonce && active && active.nonce) {
+    if (targetTab === active.targetTab && !active.primaryAllocated) {
+      allocNonce = active.nonce;
+      active.primaryAllocated = true;
+      isPrimary = true;
+    } else {
+      active.childSeq = (active.childSeq || 0) + 1;
+      allocNonce = active.nonce + '::' + targetTab + '::' + active.childSeq;
+    }
   }
 
-  let maxSeq = 0;
-  const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const seqRe = new RegExp('^' + escapedPrefix + '-(?:\\d{8}-)?(\\d{1,9})$');
+  let allocatedId = '';
+  let allocationId = '';
+  if (typeof ksAllocateIdLocked_ === 'function' && allocNonce) {
+    const res = ksAllocateIdLocked_(targetTab, allocNonce, {
+      explicitPrefix: prefix,
+      allowBridgeTablePrefix: true,
+      idFieldHint: idFieldHint || KS_BRIDGE_TABLE_PK_FIELDS[targetTab] || ''
+    });
+    allocatedId = res.allocated_id;
+    allocationId = res.allocation_id || '';
+  } else {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) {
+      throw new Error('SPREADSHEET_UNAVAILABLE: Active spreadsheet unavailable for ID allocation.');
+    }
 
-  // 1. Scan IdAllocations for previously allocated IDs (prevents recycling even if rows were archived)
-  const allocSheet = ss.getSheetByName('IdAllocations');
-  if (allocSheet && allocSheet.getLastRow() >= 2 && allocSheet.getLastColumn() >= 1) {
-    const allocData = allocSheet.getDataRange().getValues();
-    const aHeaders = allocData[0].map(function (h) { return String(h || '').trim(); });
-    const tabIdx = aHeaders.indexOf('tab_name') !== -1 ? aHeaders.indexOf('tab_name') : aHeaders.indexOf('target_table');
-    const idIdx = aHeaders.indexOf('allocated_id');
-    if (idIdx !== -1) {
-      for (let i = 1; i < allocData.length; i++) {
-        const rowTab = tabIdx !== -1 ? String(allocData[i][tabIdx] || '').trim() : '';
-        const rowId = String(allocData[i][idIdx] || '').trim();
-        if (rowTab === targetTab || rowId.indexOf(prefix + '-') === 0) {
-          const m = rowId.match(seqRe);
+    let maxSeq = 0;
+    const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const seqRe = new RegExp('^' + escapedPrefix + '-(?:\\d{8}-)?(\\d{1,9})$');
+
+    // 1. Scan IdAllocations for previously allocated IDs (prevents recycling even if rows were archived)
+    const allocSheet = ss.getSheetByName('IdAllocations');
+    if (allocSheet && allocSheet.getLastRow() >= 2 && allocSheet.getLastColumn() >= 1) {
+      const allocData = allocSheet.getDataRange().getValues();
+      const aHeaders = allocData[0].map(function (h) { return String(h || '').trim(); });
+      const tabIdx = aHeaders.indexOf('tab_name') !== -1 ? aHeaders.indexOf('tab_name') : aHeaders.indexOf('target_table');
+      const idIdx = aHeaders.indexOf('allocated_id');
+      if (idIdx !== -1) {
+        for (let i = 1; i < allocData.length; i++) {
+          const rowTab = tabIdx !== -1 ? String(allocData[i][tabIdx] || '').trim() : '';
+          const rowId = String(allocData[i][idIdx] || '').trim();
+          if (rowTab === targetTab || rowId.indexOf(prefix + '-') === 0) {
+            const m = rowId.match(seqRe);
+            if (m) {
+              maxSeq = Math.max(maxSeq, parseInt(m[1], 10));
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Scan target sheet's PK column so pre-existing records are never collided with
+    const sh = ss.getSheetByName(targetTab);
+    if (sh && sh.getLastRow() >= 2 && sh.getLastColumn() >= 1) {
+      const shHeaders = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h || '').trim(); });
+      const pkField = idFieldHint || KS_BRIDGE_TABLE_PK_FIELDS[targetTab] || '';
+      let pkIdx = pkField ? shHeaders.indexOf(pkField) : -1;
+      if (pkIdx === -1) {
+        pkIdx = shHeaders.findIndex(function (h) { return h === 'record_id' || h.slice(-3) === '_id'; });
+      }
+      if (pkIdx !== -1) {
+        const colVals = sh.getRange(2, pkIdx + 1, sh.getLastRow() - 1, 1).getValues();
+        for (let j = 0; j < colVals.length; j++) {
+          const val = String(colVals[j][0] || '').trim();
+          const m = val.match(seqRe);
           if (m) {
             maxSeq = Math.max(maxSeq, parseInt(m[1], 10));
           }
         }
       }
     }
+
+    const tz = (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.TIMEZONE) || 'Asia/Kolkata';
+    const dateStamp = Utilities.formatDate(new Date(), tz, 'yyyyMMdd');
+    allocatedId = prefix + '-' + dateStamp + '-' + String(maxSeq + 1).padStart(5, '0');
   }
 
-  // 2. Scan target sheet's PK column so pre-existing records are never collided with
-  const sh = ss.getSheetByName(targetTab);
-  if (sh && sh.getLastRow() >= 2 && sh.getLastColumn() >= 1) {
-    const shHeaders = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h || '').trim(); });
-    const pkField = idFieldHint || KS_BRIDGE_TABLE_PK_FIELDS[targetTab] || '';
-    let pkIdx = pkField ? shHeaders.indexOf(pkField) : -1;
-    if (pkIdx === -1) {
-      pkIdx = shHeaders.findIndex(function (h) { return h === 'record_id' || h.slice(-3) === '_id'; });
+  if (active && active.txState && Array.isArray(active.txState.allocatedRecords)) {
+    if (isPrimary && !active.txState.primaryRecordId) {
+      active.txState.primaryRecordId = allocatedId;
     }
-    if (pkIdx !== -1) {
-      const colVals = sh.getRange(2, pkIdx + 1, sh.getLastRow() - 1, 1).getValues();
-      for (let j = 0; j < colVals.length; j++) {
-        const val = String(colVals[j][0] || '').trim();
-        const m = val.match(seqRe);
-        if (m) {
-          maxSeq = Math.max(maxSeq, parseInt(m[1], 10));
-        }
-      }
+    const dup = active.txState.allocatedRecords.some(function (a) {
+      return a.table === targetTab && a.record_id === allocatedId;
+    });
+    if (!dup) {
+      active.txState.allocatedRecords.push({
+        table: targetTab,
+        record_id: allocatedId,
+        id_field: idFieldHint || KS_BRIDGE_TABLE_PK_FIELDS[targetTab] || '',
+        parent_table: isPrimary ? '' : (active.targetTab || ''),
+        parent_record_id: isPrimary ? '' : (active.txState.primaryRecordId || ''),
+        allocation_id: allocationId,
+        role: isPrimary ? 'PRIMARY' : 'CHILD'
+      });
     }
   }
-
-  const tz = (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.TIMEZONE) || 'Asia/Kolkata';
-  const dateStamp = Utilities.formatDate(new Date(), tz, 'yyyyMMdd');
-  return prefix + '-' + dateStamp + '-' + String(maxSeq + 1).padStart(5, '0');
+  return allocatedId;
 }
 
 function ksBridgeNowIso_() {
@@ -236,12 +286,25 @@ function ksBridgeNowIso_() {
 
 function ksBridgeGetSheetAndHeaders_(tabName) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (!ss) throw new Error('Active spreadsheet unavailable.');
+  if (!ss) throw new Error('SPREADSHEET_UNAVAILABLE: Active spreadsheet unavailable.');
   const sh = ss.getSheetByName(tabName);
-  if (!sh) throw new Error('Target sheet not found: ' + tabName);
+  if (!sh) throw new Error('TARGET_SHEET_NOT_FOUND: Target sheet not found: ' + tabName);
   const lastCol = sh.getLastColumn();
-  if (lastCol < 1) throw new Error('Target sheet has no Row-1 headers: ' + tabName);
-  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h || '').trim(); });
+  if (lastCol < 1) throw new Error('SCHEMA_HEADER_MISSING: Target sheet has no Row-1 headers: ' + tabName);
+  const rawHeaders = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  const seen = {};
+  const headers = [];
+  for (let i = 0; i < rawHeaders.length; i++) {
+    const clean = String(rawHeaders[i] === undefined || rawHeaders[i] === null ? '' : rawHeaders[i]).trim();
+    if (!clean) {
+      throw new Error('SCHEMA_BLANK_HEADER: Blank Row-1 header at column ' + (i + 1) + ' in "' + tabName + '".');
+    }
+    if (Object.prototype.hasOwnProperty.call(seen, clean)) {
+      throw new Error('SCHEMA_DUPLICATE_HEADER: Duplicate Row-1 header "' + clean + '" in "' + tabName + '".');
+    }
+    seen[clean] = true;
+    headers.push(clean);
+  }
   return { sh: sh, headers: headers, lastCol: lastCol };
 }
 
@@ -293,7 +356,30 @@ function ksBridgeVerifyRowReadback_(tabName, targetRow, headers, expectedRow, wr
   return saved;
 }
 
-function ksBridgeAppendRowLocked_(tabName, dataObj) {
+function ksBridgeMarkWriteStarted_(stepLabel) {
+  if (_KS_BRIDGE_ACTIVE_TX_ && _KS_BRIDGE_ACTIVE_TX_.txState) {
+    _KS_BRIDGE_ACTIVE_TX_.txState.writeStarted = true;
+    if (stepLabel) _KS_BRIDGE_ACTIVE_TX_.txState.currentStep = stepLabel;
+  }
+}
+
+function ksBridgeRecordVerifiedRow_(tabName, rowNum, savedObj) {
+  if (_KS_BRIDGE_ACTIVE_TX_ && _KS_BRIDGE_ACTIVE_TX_.txState && Array.isArray(_KS_BRIDGE_ACTIVE_TX_.txState.verifiedRecords)) {
+    const pkField = KS_BRIDGE_TABLE_PK_FIELDS[tabName] || 'record_id';
+    const recId = String((savedObj && (savedObj[pkField] || savedObj.record_id)) || '').trim();
+    if (!_KS_BRIDGE_ACTIVE_TX_.txState.primaryRecordId && tabName === _KS_BRIDGE_ACTIVE_TX_.targetTab && recId) {
+      _KS_BRIDGE_ACTIVE_TX_.txState.primaryRecordId = recId;
+    }
+    _KS_BRIDGE_ACTIVE_TX_.txState.verifiedRecords.push({
+      table: tabName,
+      row: rowNum,
+      record_id: recId,
+      record: savedObj
+    });
+  }
+}
+
+function ksBridgeAppendRowLocked_(tabName, dataObj, parentReferences) {
   const info = ksBridgeGetSheetAndHeaders_(tabName);
   const sh = info.sh;
   const headers = info.headers;
@@ -301,8 +387,23 @@ function ksBridgeAppendRowLocked_(tabName, dataObj) {
     return (h && Object.prototype.hasOwnProperty.call(dataObj, h) && dataObj[h] !== undefined) ? dataObj[h] : '';
   });
   const targetRow = sh.getLastRow() + 1;
+  ksBridgeMarkWriteStarted_('APPEND:' + tabName);
   sh.getRange(targetRow, 1, 1, info.lastCol).setValues([expectedRow]);
-  return ksBridgeVerifyRowReadback_(tabName, targetRow, headers, expectedRow, dataObj);
+  const saved = ksBridgeVerifyRowReadback_(tabName, targetRow, headers, expectedRow, dataObj);
+  if (parentReferences && typeof parentReferences === 'object') {
+    Object.keys(parentReferences).forEach(function (fkField) {
+      const expectedFk = String(parentReferences[fkField] || '').trim();
+      const actualFk = String((saved && saved[fkField]) === undefined || (saved && saved[fkField]) === null ? '' : saved[fkField]).trim();
+      if (expectedFk && actualFk !== expectedFk) {
+        throw new Error(
+          'READBACK_VERIFICATION_FAILED: Parent reference "' + fkField + '" mismatch in "' + tabName +
+          '" row ' + targetRow + ' (expected "' + expectedFk + '", read "' + actualFk + '").'
+        );
+      }
+    });
+  }
+  ksBridgeRecordVerifiedRow_(tabName, targetRow, saved);
+  return saved;
 }
 
 function ksBridgeUpdateRowLocked_(tabName, keyField, keyValue, updatesObj, alternateKeyField) {
@@ -334,8 +435,11 @@ function ksBridgeUpdateRowLocked_(tabName, keyField, keyValue, updatesObj, alter
       ? updatesObj[h]
       : existingRow[idx];
   });
+  ksBridgeMarkWriteStarted_('UPDATE:' + tabName);
   sh.getRange(targetRow, 1, 1, info.lastCol).setValues([expectedRow]);
-  return ksBridgeVerifyRowReadback_(tabName, targetRow, headers, expectedRow, updatesObj);
+  const saved = ksBridgeVerifyRowReadback_(tabName, targetRow, headers, expectedRow, updatesObj);
+  ksBridgeRecordVerifiedRow_(tabName, targetRow, saved);
+  return saved;
 }
 
 function ksBridgeUpsertRowLocked_(tabName, keyField, keyValue, dataObj, alternateKeyField) {
@@ -368,6 +472,7 @@ function ksBridgeDeleteRowsLocked_(tabName, matchCriteria) {
       }
     }
     if (matches) {
+      ksBridgeMarkWriteStarted_('DELETE:' + tabName);
       if (typeof sh.deleteRow === 'function') {
         sh.deleteRow(r + 1);
       } else {
@@ -501,13 +606,36 @@ function ksBridgeWarehouseAvailablePackets_(productId) {
 
 /**
  * Dispatches ALL complex, multi-table, child-record, bulk, and stateful governed actions.
- * Returns `{ handled: true, allocated_id, record, data? }` when handled,
- * or `{ handled: false }` ONLY for explicitly approved single-row generic actions.
+ * Returns `{ handled: true, allocated_id, record, data?, allocated_records, verified_records, verification_status }`
+ * when handled, or `{ handled: false }` ONLY for explicitly approved single-row generic actions.
  */
-function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId) {
+function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId, txState) {
   if (!LockService.getScriptLock().hasLock()) {
     throw new Error('LOCK_OWNERSHIP_VIOLATION: ksDispatchBridgeDomainAction_ requires caller-held ScriptLock.');
   }
+  const state = txState || { writeStarted: false, allocatedRecords: [], verifiedRecords: [], primaryRecordId: '' };
+  _KS_BRIDGE_ACTIVE_TX_ = {
+    action: action,
+    targetTab: targetTab,
+    nonce: String(nonce || '').trim(),
+    primaryAllocated: false,
+    childSeq: 0,
+    txState: state
+  };
+  try {
+    const res = ksDispatchBridgeDomainActionBody_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId);
+    if (res && res.handled === true) {
+      res.allocated_records = state.allocatedRecords.slice();
+      res.verified_records = state.verifiedRecords.slice();
+      res.verification_status = 'VERIFIED';
+    }
+    return res;
+  } finally {
+    _KS_BRIDGE_ACTIVE_TX_ = null;
+  }
+}
+
+function ksDispatchBridgeDomainActionBody_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId) {
   const p = (payload && typeof payload === 'object') ? payload : {};
   const nowIso = ksBridgeNowIso_();
 
@@ -523,6 +651,10 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
     let creditPaise = 0;
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i] || {};
+      const acctCode = String(l.account_code || '').trim();
+      if (!acctCode) {
+        throw new Error('INVALID_JOURNAL_ACCOUNT: Journal line ' + (i + 1) + ' is missing account_code.');
+      }
       const d = ksBridgeToPaise_(l.debit_amount !== undefined ? l.debit_amount : l.debit);
       const c = ksBridgeToPaise_(l.credit_amount !== undefined ? l.credit_amount : l.credit);
       if (d < 0 || c < 0 || (d === 0 && c === 0)) {
@@ -566,7 +698,7 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
       lrow.debit_amount = Number((ksBridgeToPaise_(lrow.debit_amount !== undefined ? lrow.debit_amount : lrow.debit) / 100).toFixed(2));
       lrow.credit_amount = Number((ksBridgeToPaise_(lrow.credit_amount !== undefined ? lrow.credit_amount : lrow.credit) / 100).toFixed(2));
       lrow.created_at = lrow.created_at || nowIso;
-      savedLines.push(ksBridgeAppendRowLocked_('JournalLines', lrow));
+      savedLines.push(ksBridgeAppendRowLocked_('JournalLines', lrow, { journal_id: jid }));
     }
     return { handled: true, allocated_id: jid, record: savedHeader, data: { journal_id: jid, lines: savedLines } };
   }
@@ -642,6 +774,18 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
     const items = Array.isArray(p.items) ? p.items : [];
     if (!String(p.customer_id || '').trim()) throw new Error('MISSING_CUSTOMER_ID: customer_id is required.');
     if (items.length === 0) throw new Error('MISSING_ORDER_ITEMS: At least one sales order item is required.');
+    // Validate ALL order items BEFORE allocating any ID or writing SalesOrders header
+    for (let vi = 0; vi < items.length; vi++) {
+      const item = items[vi] || {};
+      const qtyRaw = item.quantity_packets !== undefined ? item.quantity_packets : item.quantity;
+      const qty = Number(qtyRaw);
+      if (!isFinite(qty) || !(qty > 0)) {
+        throw new Error('INVALID_ORDER_ITEM_QUANTITY: Order item ' + (vi + 1) + ' must have quantity > 0.');
+      }
+      if (item.unit_price !== undefined && item.unit_price !== '' && (!isFinite(Number(item.unit_price)) || Number(item.unit_price) < 0)) {
+        throw new Error('INVALID_ORDER_ITEM_PRICE: Order item ' + (vi + 1) + ' unit_price cannot be negative.');
+      }
+    }
     ksBridgeAssertTabsExist_(['SalesOrders', 'SalesOrderItems']);
 
     const soId = String(p.so_id || p.sales_order_id || '').trim() || ksAllocateBridgeIdLocked_('SalesOrders', 'SO', 'so_id');
@@ -668,7 +812,7 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
       itm.sales_order_id = soId;
       itm.created_at = itm.created_at || nowIso;
       itm.created_by = itm.created_by || actorUserId;
-      ksBridgeAppendRowLocked_('SalesOrderItems', itm);
+      ksBridgeAppendRowLocked_('SalesOrderItems', itm, { so_id: soId });
     }
     return { handled: true, allocated_id: soId, record: savedOrder };
   }
@@ -907,6 +1051,18 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
     const cashRow = (p.cash_ledger_row && typeof p.cash_ledger_row === 'object') ? p.cash_ledger_row : null;
     const saleStatusUpd = (p.sale_payment_status_update && typeof p.sale_payment_status_update === 'object') ? p.sale_payment_status_update : null;
     const saleId = String(p.sale_id || payObj.sale_id || (saleStatusUpd && saleStatusUpd.sale_id) || '').trim();
+
+    // Validate positive payment amount and allocation bounds BEFORE allocating ID or writing Payments
+    const payAmt = Number(payObj.amount);
+    if (!isFinite(payAmt) || !(payAmt > 0)) {
+      throw new Error('INVALID_PAYMENT_AMOUNT: Payment amount must be > 0.');
+    }
+    if (p.allocated_amount !== undefined && p.allocated_amount !== null && p.allocated_amount !== '') {
+      const allocAmt = Number(p.allocated_amount);
+      if (!isFinite(allocAmt) || !(allocAmt > 0) || ksBridgeToPaise_(allocAmt) > ksBridgeToPaise_(payAmt)) {
+        throw new Error('ALLOCATION_EXCEEDS_RECEIPT: allocated_amount must be > 0 and <= amount.');
+      }
+    }
 
     const tabs = ['Payments'];
     if (cashRow) tabs.push('CashLedger');
@@ -1267,10 +1423,12 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
     if (rmUpdates.length > 0) tabs.push('RawMaterials');
     ksBridgeAssertTabsExist_(tabs);
 
+    let firstTxnId = '';
     for (let i = 0; i < entries.length; i++) {
       if (!entries[i] || typeof entries[i] !== 'object') continue;
       const erow = Object.assign({}, entries[i]);
       erow.raw_material_txn_id = String(erow.raw_material_txn_id || '').trim() || ksAllocateBridgeIdLocked_('RawMaterialLedger', 'RML', 'raw_material_txn_id');
+      if (!firstTxnId) firstTxnId = erow.raw_material_txn_id;
       if (prodId && !erow.production_id) erow.production_id = prodId;
       ksBridgeAppendRowLocked_('RawMaterialLedger', erow);
     }
@@ -1286,7 +1444,7 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
       if (Object.prototype.hasOwnProperty.call(p, 'total_raw_material_cost')) upd.total_raw_material_cost = p.total_raw_material_cost;
       savedBatch = ksBridgeUpdateRowLocked_('ProductionBatches', 'production_id', prodId, upd) || savedBatch;
     }
-    return { handled: true, allocated_id: prodId, record: savedBatch };
+    return { handled: true, allocated_id: firstTxnId || prodId, record: savedBatch };
   }
 
   if (action === 'RECOVER_RAW_MATERIALS_STATUS') {
@@ -1943,6 +2101,7 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
       }
     }
     const prefix = targetTab === 'LabourAttendance' ? 'LAT' : 'ATT';
+    let firstAllocatedId = '';
     for (let i = 0; i < rowsToWrite.length; i++) {
       const entry = rowsToWrite[i];
       if (!entry.item || typeof entry.item !== 'object') continue;
@@ -1953,10 +2112,11 @@ function ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, 
         ksBridgeUpsertRowLocked_(targetTab, 'attendance_id', String(row.attendance_id), row);
       } else {
         row.attendance_id = String(row.attendance_id || '').trim() || ksAllocateBridgeIdLocked_(targetTab, prefix, 'attendance_id');
+        if (!firstAllocatedId) firstAllocatedId = row.attendance_id;
         ksBridgeAppendRowLocked_(targetTab, row);
       }
     }
-    return { handled: true, allocated_id: '', record: { count: rowsToWrite.length } };
+    return { handled: true, allocated_id: firstAllocatedId, record: { count: rowsToWrite.length, primary_record_id: firstAllocatedId } };
   }
 
   if (action === 'SUBMIT_DAILY_CLOSING') {

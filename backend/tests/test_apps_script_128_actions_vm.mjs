@@ -913,7 +913,9 @@ assert.equal(backendActionNames.length, 128, 'Backend GOVERNED_ACTION_REGISTRY m
     nonce: 'NONCE-NO-DOM-1',
     correlation_id: 'CORR-NO-DOM-1'
   });
-  assert.equal(res.status, 'RECOVERY_REQUIRED');
+  assert.equal(res.status, 'REJECTED');
+  assert.equal(res.error_code, 'SPECIALIZED_HANDLER_NOT_LOADED');
+  assert.equal(res.http_status, 503);
   assert.match(res.message, /SPECIALIZED_HANDLER_NOT_LOADED/);
   assert.equal(ss.getSheetByName('Sales').getLastRow(), salesBefore, 'Sales must NOT receive silent single-row fallback write');
   pass('Missing BridgeDomainHandlers.js fails closed for specialized actions (no silent single-row fallback)');

@@ -418,6 +418,40 @@ const KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS = Object.freeze({
   UPDATE_TASK: 'task_id'
 });
 
+// Explicit allowlist of single-row actions permitted to update an existing primary-key row.
+// All create/append actions NOT listed here fail closed with DUPLICATE_PRIMARY_KEY_OVERWRITE_FORBIDDEN
+// instead of silently overwriting an existing row!
+const KS_BRIDGE_GENERIC_UPDATE_ALLOWED_ACTIONS = Object.freeze({
+  APPROVE_PAYROLL: true,
+  APPROVE_RECIPE_VERSION: true,
+  APPROVE_SALARY_INCENTIVE: true,
+  CANCEL_APPROVAL_REQUEST: true,
+  CANCEL_PURCHASE_ORDER: true,
+  CHANGE_PASSWORD: true,
+  CHECK_OUT_ATTENDANCE: true,
+  CLOSE_COMPLAINT: true,
+  CORRECT_WORKER_ATTENDANCE: true,
+  MARK_SALE_COMPLETE: true,
+  PAY_SALARY_INCENTIVE: true,
+  RESET_PASSWORD: true,
+  REVIEW_DAILY_CLOSING: true,
+  REVIEW_EXPENSE: true,
+  REVIEW_MILESTONE: true,
+  REVIEW_TASK: true,
+  REVOKE_USER_SESSIONS: true,
+  SUBMIT_MILESTONE: true,
+  SUBMIT_TASK: true,
+  UPDATE_CA_POLICY: true,
+  UPDATE_CUSTOMER: true,
+  UPDATE_CUSTOM_ROLE: true,
+  UPDATE_LABOUR: true,
+  UPDATE_PRODUCT: true,
+  UPDATE_RAW_MATERIAL_RATE: true,
+  UPDATE_SELF_PROFILE: true,
+  UPDATE_SUPPLIER: true,
+  UPDATE_TASK: true
+});
+
 // Privilege-sensitive table role gates enforced inside Apps Script (defense-in-depth W3)
 const KS_BRIDGE_RESTRICTED_TAB_ROLES = Object.freeze({
   CustomRoles: ['OWNER_ADMIN'],
@@ -504,68 +538,10 @@ const KS_BRIDGE_ALLOWED_TARGET_TABS = Object.freeze({
   WorkAssignments: true,
   WorkerAttendance: true,
   Workers: true,
-  WorkforcePayments: true,
-  // Canonical Blueprint v2 Apps Script engine target tabs (non-governance, non-control)
-  CustomerPaymentAllocations: true,
-  CustomerPayments: true,
-  DamagedStock: true,
-  DeliveryProof: true,
-  DeliveryTracking: true,
-  DocumentRegister: true,
-  Employees: true,
-  ExpiredStock: true,
-  FactoryLocations: true,
-  FinancialPeriods: true,
-  FinishedGoodsQualityChecks: true,
-  GeneralLedger: true,
-  HoldReleaseRecords: true,
-  InProcessQualityChecks: true,
-  IncomingQualityChecks: true,
-  InventoryBalances: true,
-  InventoryLots: true,
-  InventoryMovements: true,
-  JournalEntries: true,
-  JournalEntryLines: true,
-  LeaveRecords: true,
-  MaterialConsumption: true,
-  MaterialIssues: true,
-  OrderCancellations: true,
-  OrderStatusHistory: true,
-  OvertimeRecords: true,
-  PackagingLosses: true,
-  PackagingMaterials: true,
-  PackagingOutputs: true,
-  PackagingPlans: true,
-  PaymentAllocations: true,
-  ProcessLosses: true,
-  ProductPrices: true,
-  ProductionOrders: true,
-  ProductionOutputs: true,
-  ProductionPlans: true,
-  ProductionWorkerEntries: true,
-  PurchaseRequisitions: true,
-  QuarantineStock: true,
-  RecipeIngredients: true,
-  RecipeVersions: true,
-  SalaryPayments: true,
-  SalesInvoiceItems: true,
-  SalesInvoices: true,
-  SalesOrderItems: true,
-  SalesReturnItems: true,
-  SalesReturns: true,
-  ShiftSchedules: true,
-  ShipmentItems: true,
-  Shipments: true,
-  StockAdjustments: true,
-  StockCountLines: true,
-  StockCounts: true,
-  StockReservations: true,
-  StockTransferItems: true,
-  StockTransfers: true,
-  SupplierQuotations: true,
-  Warehouses: true,
-  BankTransactions: true,
-  CreditNotes: true
+  WorkforcePayments: true
+  // Proposed Blueprint v2.0 tables (CustomerPaymentAllocations, CustomerPayments, ProductionOrders,
+  // MaterialConsumption, ProductionOutputs, PackagingOutputs, JournalEntries, etc.) are intentionally
+  // excluded from the FastAPI bridge allowlist until Owner schema authority maps and approves them.
 });
 
 function ksCanonicalizeBridgeRole_(rawRole) {
@@ -1214,16 +1190,50 @@ function doPost(e) {
       });
     }
 
+    // 2B-0. Block blind retry if this nonce is already quarantined as RECOVERY_REQUIRED in ExceptionRegister
+    if (typeof ksFindOpenRecoveryQuarantineLocked_ === 'function') {
+      const quarantined = ksFindOpenRecoveryQuarantineLocked_(nonce);
+      if (quarantined) {
+        return ksBridgeJson_({
+          success: false,
+          status: 'RECOVERY_REQUIRED',
+          correlation_id: correlationId,
+          nonce: nonce,
+          action: action,
+          primary_table: quarantined.primary_table || targetTab,
+          target_tab: targetTab,
+          primary_record_id: quarantined.primary_record_id || '',
+          allocated_id: quarantined.primary_record_id || '',
+          allocated_records: quarantined.allocated_records || [],
+          verified_records: quarantined.written_records || [],
+          verification_status: 'FAILED',
+          recovery_status: 'RECOVERY_REQUIRED',
+          recovery_exception_id: quarantined.exception_id || '',
+          error_code: 'TRANSACTION_QUARANTINED_RECOVERY_REQUIRED',
+          message:
+            'Nonce "' + nonce + '" is already quarantined in RECOVERY_REQUIRED (' +
+            (quarantined.exception_id || 'ExceptionRegister') +
+            '). Blind retry blocked to prevent duplicate records; Owner reconciliation required.',
+          http_status: 409,
+          retryable: false
+        });
+      }
+    }
+
     // 2B. Enforce Nonce + Target-Tab + Action + Actor + Payload-Hash Idempotency (W2)
     const existing = ksFindByNonce_(nonce);
     if (existing) {
       if (existing.tab_name && existing.tab_name !== targetTab) {
         return ksBridgeJson_({
+          success: false,
           status: 'REJECTED',
           correlation_id: correlationId,
           nonce: nonce,
           action: action,
+          primary_table: targetTab,
           target_tab: targetTab,
+          verification_status: 'NOT_VERIFIED',
+          recovery_status: 'NONE',
           error_code: 'NONCE_TARGET_TAB_CONFLICT',
           message: 'Nonce "' + nonce + '" is already bound to tab "' + existing.tab_name + '", cannot replay on "' + targetTab + '".',
           http_status: 409,
@@ -1233,12 +1243,17 @@ function doPost(e) {
       const auditMeta = ksFindAuditReplayMetadata_(nonce, existing.allocated_id);
       if (!auditMeta) {
         return ksBridgeJson_({
+          success: false,
           status: 'RECOVERY_REQUIRED',
           correlation_id: correlationId,
           nonce: nonce,
           action: action,
+          primary_table: targetTab,
           target_tab: targetTab,
+          primary_record_id: existing.allocated_id,
           allocated_id: existing.allocated_id,
+          verification_status: 'FAILED',
+          recovery_status: 'RECOVERY_REQUIRED',
           error_code: 'NONCE_AUDIT_METADATA_MISSING',
           message: 'Nonce "' + nonce + '" exists in IdAllocations without a matching confirmed AuditLog record; quarantined for Owner reconciliation.',
           http_status: 409,
@@ -1247,12 +1262,17 @@ function doPost(e) {
       }
       if (!auditMeta.action || !auditMeta.actor_user_id || !auditMeta.payload_hash) {
         return ksBridgeJson_({
+          success: false,
           status: 'RECOVERY_REQUIRED',
           correlation_id: correlationId,
           nonce: nonce,
           action: action,
+          primary_table: targetTab,
           target_tab: targetTab,
+          primary_record_id: existing.allocated_id,
           allocated_id: existing.allocated_id,
+          verification_status: 'FAILED',
+          recovery_status: 'RECOVERY_REQUIRED',
           error_code: 'NONCE_AUDIT_METADATA_INCOMPLETE',
           message: 'AuditLog metadata for nonce "' + nonce + '" is missing mandatory action, actor_user_id, or payload_hash; quarantined fail-closed.',
           http_status: 409,
@@ -1261,11 +1281,15 @@ function doPost(e) {
       }
       if (auditMeta.action !== action) {
         return ksBridgeJson_({
+          success: false,
           status: 'REJECTED',
           correlation_id: correlationId,
           nonce: nonce,
           action: action,
+          primary_table: targetTab,
           target_tab: targetTab,
+          verification_status: 'NOT_VERIFIED',
+          recovery_status: 'NONE',
           error_code: 'NONCE_ACTION_CONFLICT',
           message: 'Nonce "' + nonce + '" is already bound to action "' + auditMeta.action + '", cannot replay as "' + action + '".',
           http_status: 409,
@@ -1274,11 +1298,15 @@ function doPost(e) {
       }
       if (auditMeta.actor_user_id !== actorUserId) {
         return ksBridgeJson_({
+          success: false,
           status: 'REJECTED',
           correlation_id: correlationId,
           nonce: nonce,
           action: action,
+          primary_table: targetTab,
           target_tab: targetTab,
+          verification_status: 'NOT_VERIFIED',
+          recovery_status: 'NONE',
           error_code: 'NONCE_ACTOR_CONFLICT',
           message: 'Nonce "' + nonce + '" is already bound to a different actor; cross-actor replay rejected.',
           http_status: 409,
@@ -1287,11 +1315,15 @@ function doPost(e) {
       }
       if (!payloadHash || auditMeta.payload_hash !== payloadHash) {
         return ksBridgeJson_({
+          success: false,
           status: 'REJECTED',
           correlation_id: correlationId,
           nonce: nonce,
           action: action,
+          primary_table: targetTab,
           target_tab: targetTab,
+          verification_status: 'NOT_VERIFIED',
+          recovery_status: 'NONE',
           error_code: 'NONCE_PAYLOAD_HASH_CONFLICT',
           message: 'Nonce "' + nonce + '" was previously executed with a different payload_hash; mutated or hashless replay rejected.',
           http_status: 409,
@@ -1299,31 +1331,59 @@ function doPost(e) {
         });
       }
       return ksBridgeJson_({
+        success: true,
         status: 'CONFIRMED',
         idempotent_replay: true,
         correlation_id: correlationId,
         nonce: nonce,
         action: action,
+        primary_table: targetTab,
         target_tab: targetTab,
+        primary_record_id: existing.allocated_id,
         allocated_id: existing.allocated_id,
+        allocated_records: existing.allocated_id ? [{ table: targetTab, record_id: existing.allocated_id, role: 'PRIMARY' }] : [],
+        verified_records: [],
+        verification_status: 'VERIFIED',
+        recovery_status: 'NONE',
+        error_code: null,
+        message: 'Idempotent replay confirmed.',
         record: existing.record || {}
       });
     }
 
-    // 3. Execute Governed Domain Action (or Header-Mapped Canonical Table Write with Full Read-Back)
-    businessWriteAttempted = true;
-    outcome = ksRouteGovernedWrite_(action, targetTab, payload, actorUserId, actorCheck.canonical_role, nonce, correlationId);
+    // 3. Execute Governed Domain Action (txState.writeStarted becomes true ONLY immediately before first sheet mutation)
+    var txState = {
+      writeStarted: false,
+      currentStep: 'PRE_WRITE_VALIDATION',
+      primaryRecordId: '',
+      allocatedRecords: [],
+      verifiedRecords: []
+    };
+    outcome = ksRouteGovernedWrite_(action, targetTab, payload, actorUserId, actorCheck.canonical_role, nonce, correlationId, txState);
+    if (txState.writeStarted) {
+      businessWriteAttempted = true;
+    }
 
-    // 4. Enforce permanent business ID (never nonce fallback) + Record IdAllocations & AuditLog (W1/W2/W6)
+    // 4. Enforce verified outcome + permanent business ID (never nonce fallback) + IdAllocations & AuditLog (W1/W2/W6)
     const isIdRequired = Object.prototype.hasOwnProperty.call(KS_BRIDGE_ID_REQUIRED_ACTIONS, action);
-    const finalAllocatedId = String((outcome && outcome.allocated_id) || '').trim();
+    const finalAllocatedId = String((outcome && outcome.allocated_id) || (txState && txState.primaryRecordId) || '').trim();
+    if (outcome && outcome.verification_status && outcome.verification_status !== 'VERIFIED') {
+      throw new Error('UNVERIFIED_HANDLER_RESULT: Handler did not confirm read-back verification.');
+    }
     if (isIdRequired && (!finalAllocatedId || finalAllocatedId === nonce)) {
       throw new Error(
         'MISSING_ALLOCATED_BUSINESS_ID: Action "' + action + '" requires a permanent centrally allocated business ID; nonce fallback is strictly forbidden.'
       );
     }
+    if (!txState.primaryRecordId && finalAllocatedId) {
+      txState.primaryRecordId = finalAllocatedId;
+    }
+    businessWriteAttempted = true;
+    txState.writeStarted = true;
+    txState.currentStep = 'ID_ALLOCATION_RECORD';
     ksRecordIdAllocation_(nonce, targetTab, finalAllocatedId);
 
+    txState.currentStep = 'AUDIT_LOG';
     const auditNewValue = 'CONFIRMED | nonce=' + nonce + ' | corr=' + correlationId + (payloadHash ? ' | hash=' + payloadHash : '');
     ksLogAuditStrictLocked_(action, targetTab, finalAllocatedId || targetTab, {
       actor_user_id: actorUserId,
@@ -1336,24 +1396,56 @@ function doPost(e) {
       callerHoldsLock: true
     });
 
+    txState.currentStep = 'SPREADSHEET_FLUSH';
     SpreadsheetApp.flush();
 
-    // 5. Return ALL Mandatory Echo Fields Required by apps_script_bridge.py
+    const finalAllocatedRecords = (outcome && Array.isArray(outcome.allocated_records) && outcome.allocated_records.length > 0)
+      ? outcome.allocated_records
+      : (txState.allocatedRecords.length > 0
+          ? txState.allocatedRecords
+          : (finalAllocatedId ? [{ table: targetTab, record_id: finalAllocatedId, role: 'PRIMARY' }] : []));
+    const finalVerifiedRecords = (outcome && Array.isArray(outcome.verified_records))
+      ? outcome.verified_records
+      : txState.verifiedRecords;
+
+    // 5. Return Standardized Transaction Result + ALL Mandatory Echo Fields Required by apps_script_bridge.py
     return ksBridgeJson_({
+      success: true,
       status: 'CONFIRMED',
       correlation_id: correlationId,
       nonce: nonce,
       action: action,
+      primary_table: targetTab,
       target_tab: targetTab,
+      primary_record_id: finalAllocatedId,
       allocated_id: finalAllocatedId,
+      allocated_records: finalAllocatedRecords,
+      verified_records: finalVerifiedRecords,
+      verification_status: 'VERIFIED',
+      recovery_status: 'NONE',
+      recovery_exception_id: '',
+      error_code: null,
+      message: 'Governed write confirmed and verified.',
       record: (outcome && outcome.record) || {},
       data: (outcome && outcome.data) || undefined
     });
 
   } catch (err) {
     const errMsg = err && err.message ? err.message : String(err);
-    if (businessWriteAttempted) {
-      // W1: Best-effort attributable forensic exception entry (lock-safe, never masks RECOVERY_REQUIRED)
+    const extractedCode = (typeof ksExtractErrorCode_ === 'function')
+      ? ksExtractErrorCode_(errMsg, '')
+      : ((errMsg.match(/^([A-Z][A-Z0-9_]{2,64})\s*:/) || [])[1] || '');
+    const didMutate = Boolean(businessWriteAttempted || (typeof txState !== 'undefined' && txState && txState.writeStarted));
+    const partialPrimaryId = (outcome && outcome.allocated_id) ||
+      (typeof txState !== 'undefined' && txState && txState.primaryRecordId) || '';
+    const partialAllocRecords = (typeof txState !== 'undefined' && txState && Array.isArray(txState.allocatedRecords))
+      ? txState.allocatedRecords : [];
+    const partialVerifiedRecords = (typeof txState !== 'undefined' && txState && Array.isArray(txState.verifiedRecords))
+      ? txState.verifiedRecords : [];
+    const failedStep = (typeof txState !== 'undefined' && txState && txState.currentStep) ? txState.currentStep : 'POST_WRITE';
+
+    if (didMutate) {
+      // W1: Append-only durable RECOVERY_REQUIRED quarantine in approved ExceptionRegister (never deletes partial rows)
       let recoveryExceptionId = '';
       try {
         if (typeof ksLogExceptionLocked_ === 'function' && lock.hasLock()) {
@@ -1361,17 +1453,26 @@ function doPost(e) {
             'CRITICAL',
             'WebAppBridge.doPost',
             targetTab,
-            (outcome && outcome.allocated_id) || nonce,
+            partialPrimaryId || nonce,
             errMsg,
             {
+              recovery_status: 'RECOVERY_REQUIRED',
               recovery_action: 'MANUAL_RECONCILIATION_REQUIRED',
+              owner_reconciliation_required: true,
               action: action,
+              primary_table: targetTab,
               target_tab: targetTab,
               nonce: nonce,
               correlation_id: correlationId,
               actor_user_id: actorUserId,
               actor_role: actorRole,
-              allocated_id: (outcome && outcome.allocated_id) || ''
+              primary_record_id: partialPrimaryId,
+              allocated_id: partialPrimaryId,
+              failed_step: failedStep,
+              allocated_records: partialAllocRecords,
+              written_records: partialVerifiedRecords.map(function (v) {
+                return { table: v.table, row: v.row, record_id: v.record_id };
+              })
             }
           );
           if (excRes && excRes.exception_id) {
@@ -1383,29 +1484,55 @@ function doPost(e) {
       }
 
       return ksBridgeJson_({
+        success: false,
         status: 'RECOVERY_REQUIRED',
         correlation_id: correlationId,
         nonce: nonce,
         action: action,
+        primary_table: targetTab,
         target_tab: targetTab,
         actor_user_id: actorUserId,
-        allocated_id: (outcome && outcome.allocated_id) || '',
+        primary_record_id: partialPrimaryId,
+        allocated_id: partialPrimaryId,
+        allocated_records: partialAllocRecords,
+        verified_records: partialVerifiedRecords,
+        verification_status: 'FAILED',
+        recovery_status: 'RECOVERY_REQUIRED',
         recovery_exception_id: recoveryExceptionId,
-        error_code: 'BRIDGE_POST_WRITE_FAILURE',
-        message: 'Governed write encountered a post-mutation failure (readback/audit/allocation/flush); quarantined for Owner reconciliation: ' + errMsg,
+        error_code: extractedCode || 'BRIDGE_POST_WRITE_FAILURE',
+        message: 'Governed write encountered a post-mutation failure at step "' + failedStep + '" (readback/child/audit/allocation/flush); quarantined for Owner reconciliation: ' + errMsg,
         http_status: 409,
         retryable: false
       });
     }
+
+    // Pre-write validation, dispatch, or handler-availability rejection -> ZERO sheet writes, clean REJECTED
+    let rejectStatus = 422;
+    if (extractedCode === 'SPECIALIZED_HANDLER_NOT_LOADED' || extractedCode === 'SPREADSHEET_UNAVAILABLE') {
+      rejectStatus = 503;
+    } else if (extractedCode === 'DUPLICATE_PRIMARY_KEY_OVERWRITE_FORBIDDEN' || extractedCode === 'CAS_CONFLICT' || extractedCode === 'CREDIT_APPROVAL_ALREADY_CONSUMED' || extractedCode === 'CREDIT_APPROVAL_RESERVED') {
+      rejectStatus = 409;
+    } else if (!extractedCode) {
+      rejectStatus = 500;
+    }
     return ksBridgeJson_({
+      success: false,
       status: 'REJECTED',
       correlation_id: correlationId,
       nonce: nonce,
       action: action,
+      primary_table: targetTab,
       target_tab: targetTab,
-      error_code: 'BRIDGE_EXECUTION_ERROR',
+      primary_record_id: '',
+      allocated_id: '',
+      allocated_records: [],
+      verified_records: [],
+      verification_status: 'NOT_VERIFIED',
+      recovery_status: 'NONE',
+      recovery_exception_id: '',
+      error_code: extractedCode || 'BRIDGE_EXECUTION_ERROR',
       message: errMsg,
-      http_status: 500,
+      http_status: rejectStatus,
       retryable: false
     });
   } finally {
@@ -1419,83 +1546,68 @@ function doPost(e) {
  *     (fail-closed if BridgeDomainHandlers.js is not loaded — NEVER falls back to single-row writer), OR
  *  2) Explicitly allowlisted single-row actions in KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS.
  */
-function ksRouteGovernedWrite_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId) {
+function ksRouteGovernedWrite_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId, txState) {
   if (Object.prototype.hasOwnProperty.call(KS_BRIDGE_SPECIALIZED_ACTIONS, action)) {
     if (typeof ksDispatchBridgeDomainAction_ !== 'function') {
       throw new Error(
         'SPECIALIZED_HANDLER_NOT_LOADED: Specialized domain handler for "' + action + '" is not loaded; generic single-row fallback is forbidden.'
       );
     }
-    const res = ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId);
+    const res = ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId, txState);
     if (!res || res.handled !== true) {
       throw new Error('SPECIALIZED_HANDLER_UNHANDLED: Specialized domain handler did not handle action "' + action + '".');
     }
     return {
       allocated_id: String(res.allocated_id || '').trim(),
       record: res.record || {},
-      data: res.data
+      data: res.data,
+      allocated_records: res.allocated_records,
+      verified_records: res.verified_records,
+      verification_status: res.verification_status || 'VERIFIED'
     };
   }
 
   if (Object.prototype.hasOwnProperty.call(KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS, action)) {
-    return ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, action);
+    return ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, action, txState);
   }
 
   throw new Error('UNROUTED_BRIDGE_ACTION: Action "' + action + '" is not assigned to an approved specialized or single-row handler.');
 }
 
 /**
- * Built-in lock-safe monotonic business ID allocator for single-row actions when BridgeDomainHandlers.js
- * is not loaded in minimal unit VMs (never falls back to nonce or Date.now()).
+ * Appends or updates a row in `targetTab` strictly by matching validated unique non-blank Row-1 headers,
+ * centrally allocates permanent IDs through `ksAllocateIdLocked_` (single authoritative allocator),
+ * forbids silent PK overwrite on create/append actions, flushes, and performs FULL authoritative
+ * field-by-field read-back verification (Stage 5 W5).
  */
-function ksAllocateBridgeSingleRowIdLocked_(sh, headers, idField, prefix) {
-  const cleanPrefix = String(prefix || 'REC').trim().toUpperCase();
-  const tz = (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.TIMEZONE) || 'Asia/Kolkata';
-  let dateStamp = '';
-  try {
-    if (typeof Utilities !== 'undefined' && typeof Utilities.formatDate === 'function') {
-      dateStamp = Utilities.formatDate(new Date(), tz, 'yyyyMMdd');
-    }
-  } catch (_e) {
-    dateStamp = '';
-  }
-  if (!dateStamp) {
-    dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  }
-  const re = new RegExp('^' + cleanPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-(\\d{8})-(\\d+)$');
-  let maxSeq = 0;
-  const colIdx = headers.indexOf(idField);
-  if (colIdx !== -1 && sh.getLastRow() >= 2) {
-    const vals = sh.getRange(2, colIdx + 1, sh.getLastRow() - 1, 1).getValues();
-    for (let i = 0; i < vals.length; i++) {
-      const m = String(vals[i][0] || '').trim().match(re);
-      if (m && m[1] === dateStamp) {
-        const n = parseInt(m[2], 10);
-        if (n > maxSeq) maxSeq = n;
-      }
-    }
-  }
-  return cleanPrefix + '-' + dateStamp + '-' + String(maxSeq + 1).padStart(5, '0');
-}
-
-/**
- * Appends or updates a row in `targetTab` strictly by matching Row-1 header names,
- * centrally allocates permanent IDs for ID-requiring actions when omitted,
- * flushes, and performs FULL authoritative field-by-field read-back verification (Stage 5 W5).
- */
-function ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, action) {
+function ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, action, txState) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ss.getSheetByName(targetTab);
   if (!sh) {
-    throw new Error('Target sheet not found: ' + targetTab);
+    throw new Error('TARGET_SHEET_NOT_FOUND: Target sheet not found: ' + targetTab);
   }
 
   const lastCol = sh.getLastColumn();
   if (lastCol < 1) {
-    throw new Error('Target sheet has no Row-1 headers: ' + targetTab);
+    throw new Error('SCHEMA_HEADER_MISSING: Target sheet has no Row-1 headers: ' + targetTab);
   }
 
-  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h).trim());
+  // Validate unique, non-blank Row-1 headers fail-closed (never silently match blank or duplicate headers)
+  const rawHeaders = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+  const seenHeaders = {};
+  const headers = [];
+  for (let hi = 0; hi < rawHeaders.length; hi++) {
+    const cleanH = String(rawHeaders[hi] === undefined || rawHeaders[hi] === null ? '' : rawHeaders[hi]).trim();
+    if (!cleanH) {
+      throw new Error('SCHEMA_BLANK_HEADER: Blank Row-1 header at column ' + (hi + 1) + ' in "' + targetTab + '".');
+    }
+    if (Object.prototype.hasOwnProperty.call(seenHeaders, cleanH)) {
+      throw new Error('SCHEMA_DUPLICATE_HEADER: Duplicate Row-1 header "' + cleanH + '" in "' + targetTab + '".');
+    }
+    seenHeaders[cleanH] = true;
+    headers.push(cleanH);
+  }
+
   const flatData = Object.assign({}, payload.record || {}, payload.updates || {}, payload);
   if (!flatData.created_at) flatData.created_at = new Date().toISOString();
   if (!flatData.created_by && actorUserId) flatData.created_by = actorUserId;
@@ -1508,6 +1620,7 @@ function ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, a
   const approvedKeyField = Object.prototype.hasOwnProperty.call(KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS, actionKey)
     ? KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS[actionKey]
     : null;
+  const updateAllowed = Object.prototype.hasOwnProperty.call(KS_BRIDGE_GENERIC_UPDATE_ALLOWED_ACTIONS, actionKey);
 
   // Determine primary ID/key column strictly by explicit action contract first, then header match
   let idColIdx = -1;
@@ -1518,45 +1631,85 @@ function ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, a
     idColIdx = headers.indexOf(approvedKeyField);
   }
   if (idColIdx === -1) {
-    idColIdx = headers.findIndex(h => h === 'record_id' || h.endsWith('_id'));
+    idColIdx = headers.findIndex(function (h) { return h === 'record_id' || h.slice(-3) === '_id'; });
   }
   const idField = idColIdx !== -1 ? headers[idColIdx] : (idSpec ? idSpec.id_field : null);
   let allocatedId = idField && flatData[idField] ? String(flatData[idField]).trim() : '';
 
-  // Centrally allocate permanent business ID if required and missing (never accept nonce as business ID)
-  if (idSpec && (!allocatedId || allocatedId === nonce)) {
-    const allocField = idSpec.id_field;
-    allocatedId = (typeof ksAllocateBridgeIdLocked_ === 'function')
-      ? ksAllocateBridgeIdLocked_(targetTab, idSpec.prefix, allocField)
-      : ksAllocateBridgeSingleRowIdLocked_(sh, headers, allocField, idSpec.prefix);
-    flatData[allocField] = allocatedId;
-    if (idField && idField !== allocField) {
-      flatData[idField] = allocatedId;
-    }
-  }
-
-  const nonceColIdx = headers.indexOf('nonce');
-
-  // Check if updating an existing row by primary key
+  // Forbid silent PK overwrite on create/append actions BEFORE allocating any ID or writing to sheet
   let targetRow = -1;
   if (idColIdx !== -1 && allocatedId && sh.getLastRow() > 1) {
     const idValues = sh.getRange(2, idColIdx + 1, sh.getLastRow() - 1, 1).getValues();
     for (let i = 0; i < idValues.length; i++) {
-      if (String(idValues[i][0]).trim() === allocatedId) {
+      if (String(idValues[i][0] || '').trim() === allocatedId) {
         targetRow = i + 2;
         break;
       }
     }
   }
+  if (targetRow !== -1 && !updateAllowed) {
+    throw new Error(
+      'DUPLICATE_PRIMARY_KEY_OVERWRITE_FORBIDDEN: Action "' + actionKey + '" cannot silently overwrite existing row "' +
+      allocatedId + '" in "' + targetTab + '".'
+    );
+  }
+
+  // Centrally allocate permanent business ID via authoritative ksAllocateIdLocked_ (never nonce fallback)
+  let allocationId = '';
+  if (idSpec && (!allocatedId || allocatedId === nonce)) {
+    const allocField = idSpec.id_field;
+    if (typeof ksAllocateIdLocked_ === 'function') {
+      const allocRes = ksAllocateIdLocked_(targetTab, nonce, {
+        explicitPrefix: idSpec.prefix,
+        allowBridgeTablePrefix: true,
+        idFieldHint: allocField
+      });
+      allocatedId = allocRes.allocated_id;
+      allocationId = allocRes.allocation_id || '';
+    } else if (typeof ksAllocateBridgeIdLocked_ === 'function') {
+      allocatedId = ksAllocateBridgeIdLocked_(targetTab, idSpec.prefix, allocField, nonce);
+    } else {
+      throw new Error('ID_ALLOCATOR_NOT_LOADED: Authoritative ksAllocateIdLocked_ is required for ID allocation.');
+    }
+    flatData[allocField] = allocatedId;
+    if (idField && idField !== allocField) {
+      flatData[idField] = allocatedId;
+    }
+    if (txState && Array.isArray(txState.allocatedRecords)) {
+      txState.primaryRecordId = allocatedId;
+      txState.allocatedRecords.push({
+        table: targetTab,
+        record_id: allocatedId,
+        id_field: allocField,
+        parent_table: '',
+        parent_record_id: '',
+        allocation_id: allocationId,
+        role: 'PRIMARY'
+      });
+    }
+  } else if (txState && allocatedId && !txState.primaryRecordId) {
+    txState.primaryRecordId = allocatedId;
+  }
+
+  const nonceColIdx = headers.indexOf('nonce');
+
+  if (txState) {
+    txState.writeStarted = true;
+    txState.currentStep = (targetRow !== -1 ? 'UPDATE:' : 'APPEND:') + targetTab;
+  }
 
   let expectedRow;
   if (targetRow !== -1) {
     const existingRow = sh.getRange(targetRow, 1, 1, lastCol).getValues()[0];
-    expectedRow = headers.map((h, idx) => (h in flatData && flatData[h] !== undefined) ? flatData[h] : existingRow[idx]);
+    expectedRow = headers.map(function (h, idx) {
+      return (h in flatData && flatData[h] !== undefined) ? flatData[h] : existingRow[idx];
+    });
     sh.getRange(targetRow, 1, 1, lastCol).setValues([expectedRow]);
   } else {
     targetRow = sh.getLastRow() + 1;
-    expectedRow = headers.map(h => (h in flatData && flatData[h] !== undefined) ? flatData[h] : '');
+    expectedRow = headers.map(function (h) {
+      return (h in flatData && flatData[h] !== undefined) ? flatData[h] : '';
+    });
     sh.getRange(targetRow, 1, 1, lastCol).setValues([expectedRow]);
   }
 
@@ -1598,8 +1751,22 @@ function ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, a
   }
 
   const savedObj = {};
-  headers.forEach((h, idx) => { savedObj[h] = readBack[idx]; });
-  return { allocated_id: allocatedId, record: savedObj };
+  headers.forEach(function (h, idx) { savedObj[h] = readBack[idx]; });
+  if (txState && Array.isArray(txState.verifiedRecords)) {
+    txState.verifiedRecords.push({
+      table: targetTab,
+      row: targetRow,
+      record_id: allocatedId,
+      record: savedObj
+    });
+  }
+  return {
+    allocated_id: allocatedId,
+    record: savedObj,
+    allocated_records: txState ? txState.allocatedRecords.slice() : [],
+    verified_records: txState ? txState.verifiedRecords.slice() : [],
+    verification_status: 'VERIFIED'
+  };
 }
 
 function ksFindByNonce_(nonce) {
@@ -1607,7 +1774,7 @@ function ksFindByNonce_(nonce) {
   const sh = ss.getSheetByName('IdAllocations');
   if (!sh || sh.getLastRow() < 2) return null;
   const data = sh.getDataRange().getValues();
-  const headers = data[0].map(h => String(h).trim());
+  const headers = data[0].map(function (h) { return String(h).trim(); });
   const nIdx = headers.indexOf('nonce');
   const idIdx = headers.indexOf('allocated_id');
   const tabIdx = headers.indexOf('tab_name') !== -1 ? headers.indexOf('tab_name') : headers.indexOf('target_table');
@@ -1625,7 +1792,11 @@ function ksFindByNonce_(nonce) {
 
 /**
  * Records a bridge nonce allocation using monotonic 7-digit ALLOC-0000001 numbering
- * (never Date.now() epoch timestamps) with flush + read-back verification (Stage 5 W6).
+ * (never Date.now() epoch timestamps) with deduplication against central `ksAllocateIdLocked_`
+ * and flush + read-back verification (Stage 5 W6).
+ *
+ * If `(nonce, tabName)` was already persisted by `ksAllocateIdLocked_` with the exact same
+ * `allocatedId`, returns `{ status: 'ALREADY_RECORDED', ... }` WITHOUT writing a duplicate row!
  */
 function ksRecordIdAllocation_(nonce, tabName, allocatedId) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -1634,17 +1805,39 @@ function ksRecordIdAllocation_(nonce, tabName, allocatedId) {
     throw new Error('ID_ALLOCATIONS_TAB_MISSING: IdAllocations sheet is required for governed bridge writes.');
   }
   const lastCol = sh.getLastColumn();
-  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h).trim());
+  const headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) { return String(h).trim(); });
   const allocColIdx = headers.indexOf('allocation_id');
+  const tabColIdx = headers.indexOf('tab_name') !== -1 ? headers.indexOf('tab_name') : headers.indexOf('target_table');
+  const idColIdx = headers.indexOf('allocated_id');
   const nonceColIdx = headers.indexOf('nonce') !== -1 ? headers.indexOf('nonce') : headers.indexOf('idempotency_key');
+
+  const cleanNonce = String(nonce || '').trim();
+  const cleanTab = String(tabName || '').trim();
+  const cleanAllocId = String(allocatedId || '').trim();
 
   let maxAllocSeq = 0;
   const lastRow = sh.getLastRow();
-  if (allocColIdx !== -1 && lastRow >= 2) {
-    const existingIds = sh.getRange(2, allocColIdx + 1, lastRow - 1, 1).getValues();
-    for (let i = 0; i < existingIds.length; i++) {
+  if (lastRow >= 2) {
+    const existingRows = sh.getRange(2, 1, lastRow - 1, lastCol).getValues();
+    for (let i = 0; i < existingRows.length; i++) {
+      const rowAlloc = allocColIdx !== -1 ? String(existingRows[i][allocColIdx] || '').trim() : '';
+      const rowTab = tabColIdx !== -1 ? String(existingRows[i][tabColIdx] || '').trim() : '';
+      const rowId = idColIdx !== -1 ? String(existingRows[i][idColIdx] || '').trim() : '';
+      const rowNonce = nonceColIdx !== -1 ? String(existingRows[i][nonceColIdx] || '').trim() : '';
+
+      // Deduplicate against central ksAllocateIdLocked_ row for the same (nonce, tab_name)
+      if (rowNonce === cleanNonce && rowTab === cleanTab) {
+        if (rowId === cleanAllocId) {
+          return { status: 'ALREADY_RECORDED', allocation_id: rowAlloc, row: i + 2 };
+        }
+        throw new Error(
+          'DUPLICATE_ALLOCATION_CONFLICT: IdAllocations already binds nonce "' + cleanNonce +
+          '" on "' + cleanTab + '" to "' + rowId + '", conflicting with "' + cleanAllocId + '".'
+        );
+      }
+
       // Ignore any legacy >9-digit epoch timestamps while preserving monotonic 7-digit sequences
-      const m = String(existingIds[i][0] || '').trim().match(/^ALLOC-(\d{1,9})$/);
+      const m = rowAlloc.match(/^ALLOC-(\d{1,9})$/);
       if (m) {
         maxAllocSeq = Math.max(maxAllocSeq, parseInt(m[1], 10));
       }
@@ -1653,11 +1846,11 @@ function ksRecordIdAllocation_(nonce, tabName, allocatedId) {
 
   const nextAllocId = 'ALLOC-' + String(maxAllocSeq + 1).padStart(7, '0');
   const nowIso = typeof ksNowIso_ === 'function' ? ksNowIso_() : new Date().toISOString();
-  const row = headers.map(h => {
+  const row = headers.map(function (h) {
     if (h === 'allocation_id') return nextAllocId;
-    if (h === 'tab_name' || h === 'target_table') return tabName;
-    if (h === 'allocated_id') return allocatedId;
-    if (h === 'nonce' || h === 'idempotency_key') return nonce;
+    if (h === 'tab_name' || h === 'target_table') return cleanTab;
+    if (h === 'allocated_id') return cleanAllocId;
+    if (h === 'nonce' || h === 'idempotency_key') return cleanNonce;
     if (h === 'created_at') return nowIso;
     return '';
   });
@@ -1670,10 +1863,10 @@ function ksRecordIdAllocation_(nonce, tabName, allocatedId) {
   if (allocColIdx !== -1 && String(readBack[allocColIdx] || '').trim() !== nextAllocId) {
     throw new Error('ID_ALLOCATION_READBACK_FAILED: Expected ' + nextAllocId + ' in IdAllocations row ' + targetRow + '.');
   }
-  if (nonceColIdx !== -1 && String(readBack[nonceColIdx] || '').trim() !== String(nonce).trim()) {
+  if (nonceColIdx !== -1 && String(readBack[nonceColIdx] || '').trim() !== cleanNonce) {
     throw new Error('ID_ALLOCATION_READBACK_FAILED: Nonce mismatch in IdAllocations row ' + targetRow + '.');
   }
-  return { allocation_id: nextAllocId, row: targetRow };
+  return { status: 'NEW_RECORDED', allocation_id: nextAllocId, row: targetRow };
 }
 
 function ksHmacSha256Hex_(message, secret) {

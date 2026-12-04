@@ -186,6 +186,11 @@ class BridgeResult:
     is_replay: bool = False
     audit_logged: bool = False
     recovery_decision: Optional[str] = None
+    primary_record_id: Optional[str] = None
+    primary_table: Optional[str] = None
+    allocated_records: Optional[List[Dict[str, Any]]] = None
+    verification_status: Optional[str] = None
+    recovery_status: Optional[str] = None
 
 
 # Strict plain decimal syntax for string-serialized Google Sheets numbers:
@@ -3373,7 +3378,9 @@ class AppsScriptBridge:
                 data.get("message")
                 or "Recovery required: Apps Script reported a partial or unverified write state. Do NOT retry blindly."
             )
-            rec_alloc = str(data.get("allocated_id") or "").strip() or None
+            rec_alloc = str(data.get("primary_record_id") or data.get("allocated_id") or "").strip() or None
+            rec_alloc_records = data.get("allocated_records") if isinstance(data.get("allocated_records"), list) else None
+            rec_primary_table = str(data.get("primary_table") or data.get("target_tab") or clean_tab).strip() or clean_tab
             conflict_res = _worker_cas_transition(
                 lifecycle_state=TransactionState.RECOVERY_REQUIRED,
                 bridge_status="RECOVERY_REQUIRED",
@@ -3418,6 +3425,11 @@ class AppsScriptBridge:
                 attempt_number=attempt_no,
                 audit_logged=audit_ok,
                 recovery_decision="QUARANTINED_BY_APPS_SCRIPT",
+                primary_record_id=rec_alloc,
+                primary_table=rec_primary_table,
+                allocated_records=rec_alloc_records,
+                verification_status=str(data.get("verification_status") or "FAILED").strip().upper(),
+                recovery_status="RECOVERY_REQUIRED",
             )
         if outcome != "CONFIRMED":
             return _transition_unknown(
@@ -3452,13 +3464,33 @@ class AppsScriptBridge:
             record_obj = None
         record: Optional[Dict[str, Any]] = record_obj
 
-        raw_alloc = data.get("allocated_id") or (record.get(spec.id_field) if (record and spec.id_field) else None)
+        raw_primary_id = str(data.get("primary_record_id") or "").strip()
+        raw_legacy_alloc = str(data.get("allocated_id") or "").strip()
+        if raw_primary_id and raw_legacy_alloc and raw_primary_id != raw_legacy_alloc:
+            return _transition_unknown(
+                "INCONSISTENT_PRIMARY_RECORD_ID",
+                (
+                    f"Status not confirmed; Apps Script response primary_record_id '{raw_primary_id}' "
+                    f"disagreed with allocated_id '{raw_legacy_alloc}'."
+                ),
+                fail_cat=FailureCategory.VERIFICATION_FAILED,
+            )
+
+        raw_verif = str(data.get("verification_status") or "").strip().upper()
+        if raw_verif and raw_verif != "VERIFIED":
+            return _transition_unknown(
+                "APPS_SCRIPT_UNVERIFIED_RESULT",
+                f"Status not confirmed; Apps Script verification_status was '{raw_verif}' instead of 'VERIFIED'.",
+                fail_cat=FailureCategory.VERIFICATION_FAILED,
+            )
+
+        raw_alloc = raw_primary_id or raw_legacy_alloc or (record.get(spec.id_field) if (record and spec.id_field) else None)
         allocated_id = str(raw_alloc).strip() if raw_alloc is not None and str(raw_alloc).strip() else None
 
-        if spec.requires_allocated_id and not allocated_id:
+        if spec.requires_allocated_id and (not allocated_id or allocated_id == clean_nonce):
             return _transition_unknown(
                 "MISSING_ALLOCATED_ID",
-                "Status not confirmed; Apps Script omitted allocated_id for creation write.",
+                "Status not confirmed; Apps Script omitted permanent allocated_id or returned nonce as business ID.",
                 fail_cat=FailureCategory.VERIFICATION_FAILED,
             )
 
@@ -3619,6 +3651,9 @@ class AppsScriptBridge:
             reason=confirm_msg,
         )
 
+        confirmed_alloc_records = data.get("allocated_records") if isinstance(data.get("allocated_records"), list) else None
+        confirmed_primary_table = str(data.get("primary_table") or echo_tab or clean_tab).strip() or clean_tab
+
         return BridgeResult(
             status="CONFIRMED",
             correlation_id=corr_id,
@@ -3634,6 +3669,11 @@ class AppsScriptBridge:
             attempt_number=attempt_no,
             is_replay=False,
             audit_logged=audit_ok,
+            primary_record_id=allocated_id,
+            primary_table=confirmed_primary_table,
+            allocated_records=confirmed_alloc_records,
+            verification_status=raw_verif or "VERIFIED",
+            recovery_status="NONE",
         )
 
     def delegate_governed_write(

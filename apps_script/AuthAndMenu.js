@@ -76,13 +76,27 @@ function ksGetCurrentUserContext_() {
 
 /**
  * Enforces role permission before executing any protected workflow (Section 10.1 & 11.2).
+ * Supports verified actorContext passed from locked bridge/parent handlers and preserves
+ * caller-held ScriptLock on denial logging.
  */
-function ksRequireRole_(allowedRoles, actionName) {
-  const ctx = ksGetCurrentUserContext_();
-  if (!ctx.authenticated || !allowedRoles.includes(ctx.role)) {
-    const msg = 'Access Denied for "' + actionName + '": User ' + ctx.email +
+function ksRequireRole_(allowedRoles, actionName, opts) {
+  const o = opts || {};
+  const ctx = (o.actorContext && o.actorContext.authenticated === true && o.actorContext.user_id && o.actorContext.role)
+    ? {
+        authenticated: true,
+        user_id: String(o.actorContext.user_id).trim(),
+        name: String(o.actorContext.name || o.actorContext.user_id).trim(),
+        email: String(o.actorContext.email || o.actorContext.user_id).trim(),
+        role: String(o.actorContext.role).trim().toUpperCase()
+      }
+    : ksGetCurrentUserContext_();
+
+  if (!ctx.authenticated || allowedRoles.indexOf(ctx.role) === -1) {
+    const msg = 'ACCESS_DENIED: Access Denied for "' + actionName + '": User ' + ctx.email +
       ' (Role: ' + ctx.role + ') lacks required role [' + allowedRoles.join(', ') + '].';
-    ksLogException_('HIGH', actionName, 'Users', ctx.email, msg, { role: ctx.role });
+    ksLogException_('HIGH', actionName, 'Users', ctx.email, msg, { role: ctx.role }, {
+      callerHoldsLock: Boolean(o.callerHoldsLock) || Boolean(LockService.getScriptLock().hasLock())
+    });
     throw new Error(msg);
   }
   return ctx;

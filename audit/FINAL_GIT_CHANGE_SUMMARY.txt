@@ -1,0 +1,62 @@
+KAWAD SWAD ERP — FINAL LOCAL CHANGE SUMMARY (CONSOLIDATED APPS SCRIPT CORRECTION)
+================================================================================
+Generated: 2026-12-04
+Workspace: /app/applet
+
+GIT METADATA NOTE (HONEST DISCLOSURE):
+- This container workspace does NOT contain a `.git` directory (`git status` exits with code 128: "fatal: not a git repository").
+- No commits, branches, merges, tags, or pushes were executed.
+- In lieu of `git diff --stat`, exact pre-edit vs post-edit SHA-256 checksums recorded within this workspace are reported below.
+
+================================================================================
+1. MODIFIED SOURCE & TEST FILES (13 FILES)
+================================================================================
+File                                        | Pre-Edit SHA-256                                                 | Post-Edit SHA-256
+--------------------------------------------|------------------------------------------------------------------|------------------------------------------------------------------
+apps_script/SafeWriter.js                   | 6c7492e06e65b7585e5dc266746264e9e1ef49302d0de4c8472ac0547b5bc24b | 2d18902d97399c0ca821d5332c4bf1d90d511e678cd2ebd02f45ca3c9f6d863f
+apps_script/IdAllocator.js                  | c2066daea436b7f6704d2e2562eac927abff4131d2dafe2f834bdc8a0786b845 | 5da2c33e6d100577adaf2ba12006ef426fbb86713281680fd58ac6f4c03fab1c
+apps_script/AuditAndExceptions.js           | 04350e26bfe571d538347d6b32393f1ce2cc323177884ef6551cff55bbc76394 | dcff058744f9765dd856b0339da56a3e471ae4464c8829acc72c26a9fbb98ecc
+apps_script/AuthAndMenu.js                  | (not captured prior to edit)                                     | bf07a9caaa835a11cff9674a24c266b6e1e563ffda26a1dd3b11373a547d573b
+apps_script/AccountingEngine.js             | 6aea7370d7a2a4e9d274b383774eb36b60a50ab9f503865cf50dfc662af27ccf | aa91a4e8bbfebad1bc31b093d9eb69ea9bcba7afec08bcffb75c2aeafd0c42b4
+apps_script/SalesEngine.js                  | ec97ae596f87a179c878acf4287429e5064e1dd5a0d68ef38c15ab833bf9f72e | 3496ab98bfca40c5b9689d15797de134447256a117059d7261cd5a7eddb703e4
+apps_script/InventoryEngine.js              | 7e010e5de95f44623aa9352b1c5ac40eb88ff199398943100e5dd0c84a33e757 | 9e164c40863332808aa71c7312fa76bd1d606dd8794d25b36b138ce407172a58
+apps_script/ProductionAndPackagingEngine.js | e1bac7b55344f0a83af876780a1c7aa84f5eadff4fc1f1ce98712c42c061ec02 | 3b72460286c111fe0da33b535d185eacd7d013d9f14665810d332df070e98f53
+apps_script/WorkforceEngine.js              | 9f4f6e96e0541e4d70908983c0232114e304ac3fd7722893272eaa272449a9db | 42e60a1c15104ad3378661a71692a0bc038bba2f373ecd9e770a67ec5861f6be
+apps_script/BridgeDomainHandlers.js         | 539e08aed9fd37cb46c7b2281da4b2de63fef35b34e568587b7afcd81f4ba38b | df3ce4c227488208276cc6ab432a7293cd0382e703a6edbf06ba2cfdcc9ff47c
+apps_script/WebAppBridge.js                 | c8772ee64c575182ffecfeea74c84bde30d1633b01445f0c8b3d0dbe2a242fad | 69c0550f2aaad5b62fbc568a50086ccb85aed2ea87ea16792581c7983123ba27
+backend/app/apps_script_bridge.py           | 97c2dbc75b7dd7eb142e871f94c03aa12d153839b9570338601508be4adfc003 | 3e66a3d85c3b370d04954c6caeccf076080b0df40d6b41af69dcb95a58c51d69
+backend/tests/test_apps_script_128_actions_vm.mjs | (Test 4 updated from false RECOVERY_REQUIRED to REJECTED/503) | eb2dec73cb7b4da58fd5c7a352dd9f5889facb40114bd226da2f2d21acc9f410
+
+================================================================================
+2. NEWLY CREATED FILES (8 FILES)
+================================================================================
+- backend/tests/test_apps_script_correction_vm.mjs   (SHA-256: ba1201e9db834b1850b3c4f97e5b64d2f384b9eb29bc0d2d2a136eb19fd52e27)
+- audit/APPS_SCRIPT_CORRECTION_CHANGE_REPORT.md
+- audit/BRIDGE_ACTION_CONTRACT_MATRIX.csv
+- audit/ID_ALLOCATION_AND_LOCK_AUDIT.md
+- audit/TRANSACTION_RECOVERY_DESIGN.md
+- audit/SCHEMA_AUTHORITY_BLOCKERS.csv
+- audit/APPS_SCRIPT_CORRECTION_TEST_REPORT.md
+- audit/FINAL_GIT_CHANGE_SUMMARY.txt
+
+================================================================================
+3. INTENTIONALLY UNCHANGED PROTECTED / REFERENCE FILES (VERIFIED IDENTICAL)
+================================================================================
+- apps_script/LiveCutoverGate.js                           (13ac27e7b03adf1d52ad85e89243c70c4d4fd5afbcc9e97416fbae48aa9c4462) — UNCHANGED
+- backend/tests/test_apps_script_live_cutover_baseline_vm.mjs (bf7f20db77c96fc78b4ab2491fb37e0cffdec9823e6afb718eb794ea29489860) — UNCHANGED
+- apps_script/Config.js                                    (7d7fcbb3c66ac79ba3fb9529580ab9a5e5fb6f07a10579f51f98b7b4bd2a7bb9) — UNCHANGED
+- apps_script/SchemaRegistry.js                            (e3138c74f7b4926e128c9997098759821e9acdad292d3deaa2175168011f497e) — UNCHANGED
+- apps_script/WebAppBridge_BootstrapIntegration.js         (621221586f073c1564b884abead5d1917fbfe06acc9500d935016f603c5331fa) — UNCHANGED
+- apps_script/BootstrapOwnerHandler.js                     (15e9026762a86855778928dbcb69686e72c4f6c86b657094e8d79708366084af) — UNCHANGED
+- backend/app/action_registry.py                           (1b8ef7bd3cb0229de33d3f4cb0b84f8d388b3a274710bd9bdecb0cf86669067a) — UNCHANGED
+- backend/app/schema_registry.py                           (535de648844d140d8ca36b8431eae15568c0bf37e5830ab95103ccfbf47b615c) — UNCHANGED
+- All frontend (`src/`), auth/session, and Owner bootstrap files — UNCHANGED
+
+================================================================================
+4. SAFETY & GOVERNANCE CONFIRMATION
+================================================================================
+- Live Google Sheets accessed or modified:   NO (0 calls)
+- Live Google Apps Script pushed/deployed:   NO (0 calls)
+- Unapproved tabs/headers created:           NO (0 created; 60 proposed tables removed from bridge allowlist)
+- Secrets printed or modified:               NO
+- Git commit/push executed:                  NO
