@@ -348,6 +348,8 @@ def propose_opening_balances() -> Dict[str, Any]:
 
     return {
         "status": "PROPOSED",
+        "approval_status": "UNAPPROVED_PROPOSAL_DO_NOT_POST",
+        "approved_for_posting": False,
         "balance_check": "BALANCED" if abs(total_debits - total_credits) < 0.01 else "UNBALANCED",
         "total_assets": float(total_assets),
         "total_liabilities": float(total_liabilities),
@@ -355,5 +357,9 @@ def propose_opening_balances() -> Dict[str, Any]:
         "total_debits": round(total_debits, 2),
         "total_credits": round(total_credits, 2),
         "proposed_lines": proposed_lines,
-        "note": "Read-only proposal. Opening balance migration remains withheld per strict safety rules.",
+        "warnings": [
+            "UNAPPROVED_VALUATION_ASSUMPTION: Finished goods inventory uses placeholder ₹45.00/packet estimate; requires signed CA/Owner valuation method before opening entry posting.",
+            "UNAPPROVED_LIABILITIES_PLACEHOLDER: total_liabilities defaults to ₹0.00 and excludes unverified supplier payables, accrued expenses, and GST liabilities until CA reconciliation.",
+        ],
+        "note": "Read-only unapproved proposal. Opening balance migration remains withheld until signed Owner and CA approval.",
     }

@@ -769,6 +769,7 @@ export interface StoreContextType {
 
   dashboardMetrics: DashboardMetrics | null;
   auditLogs: AuditLog[];
+  localActivityHints: AuditLog[];
   syncError: string | null;
   workspaceLoadState: WorkspaceLoadState;
   workspaceFailedResources: string[];
@@ -844,6 +845,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [dailyClosings, setDailyClosings] = useState<DailyClosing[]>([]);
   const [salaryIncentives, setSalaryIncentives] = useState<SalaryIncentive[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [localActivityHints, setLocalActivityHints] = useState<AuditLog[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [approvalRequests, setApprovalRequests] = useState<ApprovalRequest[]>([]);
   const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMetrics | null>(null);
@@ -958,6 +960,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setDailyClosings([]);
     setSalaryIncentives([]);
     setAuditLogs([]);
+    setLocalActivityHints([]);
     setUsers([]);
     setApprovalRequests([]);
     setDashboardMetrics(null);
@@ -1414,8 +1417,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     oldValue: string = '',
     newValue: string = ''
   ) => {
-    const log: AuditLog = {
-      audit_id: `AUD-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
+    const hint: AuditLog = {
+      audit_id: `LOCAL-HINT-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
       event_datetime: new Date().toISOString(),
       actor_user_id: currentUser ? currentUser.user_id : 'SYSTEM',
       action,
@@ -1428,10 +1431,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       approved_by_user_id: currentUser ? currentUser.user_id : '',
       related_record_id: entityId,
     };
-    setAuditLogs((prev) => [log, ...prev]);
-
-    // This is a local UI activity hint only. Authoritative audit events are
-    // written by trusted backend workflows after validating each business action.
+    // Keep local UI hints strictly isolated from authoritative server-verified auditLogs.
+    setLocalActivityHints((prev) => [hint, ...prev].slice(0, 100));
   };
 
   // Secure Login: Authenticates exclusively with backend FastAPI server.
@@ -1629,7 +1630,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setStockDiscrepancies(workspace.stock_discrepancies);
         }
 
-        if (workspace.approval_requests && !failedResources.has('approval_requests')) {
+        if (!failedResources.has('approval_requests') && workspace.approval_requests !== null && workspace.approval_requests !== undefined) {
           setApprovalRequests(workspace.approval_requests);
         }
 
@@ -1637,7 +1638,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setDashboardMetrics(workspace.dashboard);
         }
 
-        if (workspace.users && !failedResources.has('users') && workspace.users.length > 0) {
+        if (!failedResources.has('users') && workspace.users !== null && workspace.users !== undefined) {
           setUsers(workspace.users);
         }
 
@@ -2055,14 +2056,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     setSaleItems((prev) => [...(newSale.lines || []), ...prev.filter((item) => item.sale_id !== newSale.sale_id)]);
-    if (input.payment_method) {
+    const serverPaymentId = String(res.payment_id || '').trim();
+    if (input.payment_method && serverPaymentId) {
       setPayments((prev) => [{
-        payment_id: res.payment_id || newSale.bill_number,
+        payment_id: serverPaymentId,
         sale_id: newSale.sale_id,
         payment_datetime: newSale.sale_datetime,
         payment_method: input.payment_method,
         amount: newSale.bill_total,
-        reference_number: input.payment_reference || newSale.bill_number,
+        reference_number: input.payment_reference || '',
         received_by_user_id: newSale.salesman_user_id,
         payment_status: 'RECEIVED',
         notes: '',
@@ -2084,7 +2086,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       `Issued bill ${newSale.bill_number} for ₹${newSale.bill_total} with full payment.`
     );
 
-    return { sale: newSale, paymentId: res.payment_id || newSale.bill_number };
+    return { sale: newSale, paymentId: serverPaymentId };
   };
 
   const getSaleWithItems = (sale_id: string): { sale: Sale; items: SaleItem[] } | null => {
@@ -2712,6 +2714,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         dashboardMetrics,
         refreshDashboardMetrics,
         auditLogs,
+        localActivityHints,
         syncError,
         workspaceLoadState,
         workspaceFailedResources,

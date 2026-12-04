@@ -70,8 +70,22 @@ const KS_BRIDGE_ROLE_ALIASES = Object.freeze({
   AUDITOR: 'AUDITOR'
 });
 
-// Strict canonical action -> target_tab binding matching backend/app/action_registry.py (128 actions)
-// plus Blueprint v2 Apps Script domain engine actions.
+// Retired legacy Apps Script-only aliases (no backend action_registry.py entry) -> fail-closed 403
+const KS_BRIDGE_RETIRED_LEGACY_ACTIONS = Object.freeze({
+  CREATE_PRODUCTION_ORDER: 'CREATE_PRODUCTION_BATCH',
+  QUALITY_CHECK_DECISION: 'CREATE_QUALITY_CHECK',
+  RECORD_CUSTOMER_PAYMENT: 'RECORD_SALE_PAYMENT',
+  RECORD_MATERIAL_CONSUMPTION: 'ISSUE_RAW_MATERIALS',
+  RECORD_PRODUCTION_OUTPUT: 'CREATE_PRODUCTION_BATCH'
+});
+
+// Tabs with unapproved / pending Owner schema mapping (fail-closed 409 until Owner sign-off)
+const KS_BRIDGE_PENDING_OWNER_MAPPING_TABS = Object.freeze({
+  AssetsMaintenance: true,
+  ComplianceRecords: true
+});
+
+// Strict 1:1 canonical action -> target_tab binding matching backend/app/action_registry.py (exact 128 actions)
 const KS_BRIDGE_ACTION_TARGET_TAB_MAP = Object.freeze({
   ACCEPT_VAN_LOADING_PASS: 'VanLoadingPasses',
   ADJUST_FINISHED_GOODS_STOCK: 'ProductionStockLedger',
@@ -94,7 +108,7 @@ const KS_BRIDGE_ACTION_TARGET_TAB_MAP = Object.freeze({
   CHANGE_PASSWORD: 'AuthUsers',
   CHECK_IN_ATTENDANCE: 'EmployeeAttendance',
   CHECK_OUT_ATTENDANCE: 'EmployeeAttendance',
-  CLOSE_ACCOUNTING_PERIOD: ['AccountingPeriods', 'FinancialPeriods'],
+  CLOSE_ACCOUNTING_PERIOD: 'AccountingPeriods',
   CLOSE_COMPLAINT: 'ComplaintsRecalls',
   CONFIRM_SALES_ORDER: 'Sales',
   CONSUME_CREDIT_APPROVAL: 'ApprovalRequests',
@@ -110,7 +124,6 @@ const KS_BRIDGE_ACTION_TARGET_TAB_MAP = Object.freeze({
   CREATE_MILESTONE: 'FreelancerMilestones',
   CREATE_PRODUCT: 'Products',
   CREATE_PRODUCTION_BATCH: 'ProductionBatches',
-  CREATE_PRODUCTION_ORDER: 'ProductionOrders',
   CREATE_PRODUCT_LOT: 'ProductLots',
   CREATE_PROJECT: 'FreelancerProjects',
   CREATE_PURCHASE_ORDER: 'PurchaseOrders',
@@ -119,7 +132,7 @@ const KS_BRIDGE_ACTION_TARGET_TAB_MAP = Object.freeze({
   CREATE_RECIPE: 'Recipes',
   CREATE_SALARY_INCENTIVE: 'SalaryIncentives',
   CREATE_SALE: 'Sales',
-  CREATE_SALES_INVOICE: ['Sales', 'SalesInvoices'],
+  CREATE_SALES_INVOICE: 'Sales',
   CREATE_SALES_ORDER: 'SalesOrders',
   CREATE_SUPPLIER: 'Suppliers',
   CREATE_SUPPLIER_RETURN: 'SupplierReturns',
@@ -135,12 +148,11 @@ const KS_BRIDGE_ACTION_TARGET_TAB_MAP = Object.freeze({
   MARK_SALE_COMPLETE: 'Sales',
   PAY_GIG_WORK_ENTRY: 'LabourWorkEntries',
   PAY_SALARY_INCENTIVE: 'SalaryIncentives',
-  POST_JOURNAL_VOUCHER: ['JournalHeaders', 'JournalEntries'],
+  POST_JOURNAL_VOUCHER: 'JournalHeaders',
   PRODUCTION_STOCK_DISPATCH: 'ProductionDispatches',
-  QUALITY_CHECK_DECISION: ['QualityChecks', 'IncomingQualityChecks', 'InProcessQualityChecks', 'FinishedGoodsQualityChecks'],
   REACTIVATE_USER: 'Users',
   RECEIVE_GOODS: 'GoodsReceipts',
-  RECEIVE_RAW_MATERIAL: ['RawMaterialLedger', 'InventoryLots'],
+  RECEIVE_RAW_MATERIAL: 'RawMaterialLedger',
   RECONCILE_DISPATCH: 'ProductionDispatches',
   RECONCILE_FACTORY_STOCK: 'ProductionStockLedger',
   RECONCILE_PACKAGING_BATCH: 'PackagingBatches',
@@ -150,14 +162,11 @@ const KS_BRIDGE_ACTION_TARGET_TAB_MAP = Object.freeze({
   RECORD_ASSET_MAINTENANCE: 'AssetsMaintenance',
   RECORD_BULK_WORKER_ATTENDANCE: 'WorkerAttendance',
   RECORD_COMPLIANCE_ITEM: 'ComplianceRecords',
-  RECORD_CUSTOMER_PAYMENT: ['CustomerPayments', 'Payments'],
   RECORD_DISTRIBUTION_DISPATCH: 'ProductionDispatches',
   RECORD_MARKETPLACE_SETTLEMENT: 'MarketplaceSettlements',
-  RECORD_MATERIAL_CONSUMPTION: 'MaterialConsumption',
   RECORD_MILLING_BATCH: 'MillingBatches',
-  RECORD_PACKAGING_BATCH: ['PackagingBatches', 'PackagingOutputs'],
+  RECORD_PACKAGING_BATCH: 'PackagingBatches',
   RECORD_PACKAGING_PENDING_REVIEW: 'PackagingBatches',
-  RECORD_PRODUCTION_OUTPUT: 'ProductionOutputs',
   RECORD_SALE_PAYMENT: 'Payments',
   RECORD_STOCK_MOVEMENT: 'SalesmanStockLedger',
   RECORD_SUPPLIER_BILL: 'SupplierBills',
@@ -208,6 +217,207 @@ const KS_BRIDGE_ACTION_TARGET_TAB_MAP = Object.freeze({
   VERIFY_RAW_MATERIAL_OPENING_STOCK: 'RawMaterialLedger'
 });
 
+// All 64 actions that require a permanent centrally allocated business ID (never nonce)
+const KS_BRIDGE_ID_REQUIRED_ACTIONS = Object.freeze({
+  ADJUST_FINISHED_GOODS_STOCK: { id_field: 'movement_id', prefix: 'MOV' },
+  ADJUST_RAW_MATERIAL_STOCK: { id_field: 'raw_material_txn_id', prefix: 'RMT' },
+  APPROVE_RECIPE_VERSION: { id_field: 'recipe_id', prefix: 'RCP' },
+  ASSIGN_TASK: { id_field: 'task_id', prefix: 'TSK' },
+  BOOTSTRAP_FIRST_OWNER: { id_field: 'user_id', prefix: 'USR' },
+  CALCULATE_PAYROLL: { id_field: 'payroll_run_id', prefix: 'PAY' },
+  CHECK_IN_ATTENDANCE: { id_field: 'attendance_id', prefix: 'EATT' },
+  CREATE_APPROVAL_REQUEST: { id_field: 'request_id', prefix: 'APR' },
+  CREATE_COMPLAINT_OR_RECALL: { id_field: 'complaint_id', prefix: 'CMP' },
+  CREATE_CUSTOMER: { id_field: 'customer_id', prefix: 'CUST' },
+  CREATE_CUSTOMER_RETURN: { id_field: 'return_id', prefix: 'CRET' },
+  CREATE_CUSTOM_ROLE: { id_field: 'role_id', prefix: 'ROLE' },
+  CREATE_GOODS_RECEIPT: { id_field: 'receipt_id', prefix: 'GRN' },
+  CREATE_LABOUR: { id_field: 'labour_id', prefix: 'LAB' },
+  CREATE_LEGACY_SALES_ORDER: { id_field: 'sale_id', prefix: 'INV' },
+  CREATE_MILESTONE: { id_field: 'milestone_id', prefix: 'MLS' },
+  CREATE_PRODUCT: { id_field: 'product_id', prefix: 'PRD' },
+  CREATE_PRODUCTION_BATCH: { id_field: 'production_id', prefix: 'PB' },
+  CREATE_PRODUCT_LOT: { id_field: 'lot_id', prefix: 'LOT' },
+  CREATE_PROJECT: { id_field: 'project_id', prefix: 'PRJ' },
+  CREATE_PURCHASE_ORDER: { id_field: 'po_id', prefix: 'PO' },
+  CREATE_QUALITY_CHECK: { id_field: 'qc_id', prefix: 'QC' },
+  CREATE_RAW_MATERIAL_MASTER: { id_field: 'raw_material_id', prefix: 'RM' },
+  CREATE_RECIPE: { id_field: 'recipe_id', prefix: 'RCP' },
+  CREATE_SALARY_INCENTIVE: { id_field: 'record_id', prefix: 'SINC' },
+  CREATE_SALE: { id_field: 'sale_id', prefix: 'INV' },
+  CREATE_SALES_INVOICE: { id_field: 'sale_id', prefix: 'INV' },
+  CREATE_SALES_ORDER: { id_field: 'so_id', prefix: 'SO' },
+  CREATE_SUPPLIER: { id_field: 'supplier_id', prefix: 'SUP' },
+  CREATE_SUPPLIER_RETURN: { id_field: 'return_id', prefix: 'SRET' },
+  CREATE_USER: { id_field: 'user_id', prefix: 'USR' },
+  CREATE_VAN_LOADING_PASS: { id_field: 'pass_id', prefix: 'VLP' },
+  CREATE_WORKER: { id_field: 'worker_id', prefix: 'WRK' },
+  CREATE_WORK_ENTRY: { id_field: 'entry_id', prefix: 'LWE' },
+  LOG_SHOP_VISIT: { id_field: 'visit_id', prefix: 'VST' },
+  POST_JOURNAL_VOUCHER: { id_field: 'journal_id', prefix: 'JV' },
+  PRODUCTION_STOCK_DISPATCH: { id_field: 'dispatch_id', prefix: 'DSP' },
+  RECEIVE_GOODS: { id_field: 'receipt_id', prefix: 'GRN' },
+  RECEIVE_RAW_MATERIAL: { id_field: 'raw_material_txn_id', prefix: 'RMT' },
+  RECONCILE_FACTORY_STOCK: { id_field: 'movement_id', prefix: 'MOV' },
+  RECONCILE_SALESMAN_STOCK: { id_field: 'stock_txn_id', prefix: 'STK' },
+  RECONCILE_WAREHOUSE_STOCK: { id_field: 'stock_txn_id', prefix: 'STK' },
+  RECORD_ASSET_MAINTENANCE: { id_field: 'maintenance_id', prefix: 'MNT' },
+  RECORD_COMPLIANCE_ITEM: { id_field: 'compliance_id', prefix: 'CPL' },
+  RECORD_DISTRIBUTION_DISPATCH: { id_field: 'dispatch_id', prefix: 'DSP' },
+  RECORD_MARKETPLACE_SETTLEMENT: { id_field: 'settlement_id', prefix: 'MKS' },
+  RECORD_MILLING_BATCH: { id_field: 'milling_batch_id', prefix: 'MILL' },
+  RECORD_PACKAGING_BATCH: { id_field: 'packaging_id', prefix: 'PKB' },
+  RECORD_PACKAGING_PENDING_REVIEW: { id_field: 'packaging_id', prefix: 'PKB' },
+  RECORD_SALE_PAYMENT: { id_field: 'payment_id', prefix: 'RCPT' },
+  RECORD_STOCK_MOVEMENT: { id_field: 'stock_txn_id', prefix: 'STK' },
+  RECORD_SUPPLIER_BILL: { id_field: 'bill_id', prefix: 'SBIL' },
+  RECORD_SUPPLIER_PAYMENT: { id_field: 'payment_id', prefix: 'SPAY' },
+  RECORD_WORKER_ATTENDANCE: { id_field: 'attendance_id', prefix: 'ATT' },
+  RECORD_WORKFORCE_PAYMENT: { id_field: 'payment_id', prefix: 'WPY' },
+  RECOVER_MILLING_BATCH: { id_field: 'raw_material_txn_id', prefix: 'RMT' },
+  REQUEST_STOCK_ADJUSTMENT: { id_field: 'discrepancy_id', prefix: 'DISC' },
+  REVERSE_JOURNAL_VOUCHER: { id_field: 'journal_id', prefix: 'JV' },
+  SUBMIT_DAILY_CLOSING: { id_field: 'closing_id', prefix: 'DCL' },
+  SUBMIT_EXPENSE: { id_field: 'expense_id', prefix: 'EXP' },
+  SUBMIT_GIG_WORK_ENTRY: { id_field: 'entry_id', prefix: 'LWE' },
+  SUBMIT_STOCK_DISCREPANCY: { id_field: 'discrepancy_id', prefix: 'DISC' },
+  UPSERT_SALARY_STRUCTURE: { id_field: 'structure_id', prefix: 'SSTR' },
+  VERIFY_RAW_MATERIAL_OPENING_STOCK: { id_field: 'raw_material_txn_id', prefix: 'RMT' }
+});
+
+// Specialized multi-table, child-row, bulk, delete, or strict state-machine actions -> MUST run in BridgeDomainHandlers.js
+const KS_BRIDGE_SPECIALIZED_ACTIONS = Object.freeze({
+  ACCEPT_VAN_LOADING_PASS: true,
+  APPLY_SUPPLIER_ADVANCE: true,
+  APPROVE_AND_EXECUTE_REQUEST: true,
+  APPROVE_PACKAGING_DISCREPANCY: true,
+  APPROVE_PRODUCTION_BATCH: true,
+  BULK_LABOUR_ATTENDANCE: true,
+  CALCULATE_PAYROLL: true,
+  CANCEL_SALE: true,
+  CANCEL_VAN_LOADING_PASS: true,
+  CLOSE_ACCOUNTING_PERIOD: true,
+  CONFIRM_SALES_ORDER: true,
+  CONSUME_CREDIT_APPROVAL: true,
+  CREATE_COMPLAINT_OR_RECALL: true,
+  CREATE_CUSTOMER_RETURN: true,
+  CREATE_GOODS_RECEIPT: true,
+  CREATE_LEGACY_SALES_ORDER: true,
+  CREATE_PRODUCTION_BATCH: true,
+  CREATE_PRODUCT_LOT: true,
+  CREATE_PURCHASE_ORDER: true,
+  CREATE_QUALITY_CHECK: true,
+  CREATE_SALE: true,
+  CREATE_SALES_INVOICE: true,
+  CREATE_SALES_ORDER: true,
+  CREATE_SUPPLIER_RETURN: true,
+  CREATE_USER: true,
+  CREATE_VAN_LOADING_PASS: true,
+  DEACTIVATE_USER: true,
+  DELETE_CUSTOM_ROLE: true,
+  DISBURSE_APPROVED_ADVANCE: true,
+  ISSUE_RAW_MATERIALS: true,
+  PAY_GIG_WORK_ENTRY: true,
+  POST_JOURNAL_VOUCHER: true,
+  PRODUCTION_STOCK_DISPATCH: true,
+  REACTIVATE_USER: true,
+  RECEIVE_GOODS: true,
+  RECEIVE_RAW_MATERIAL: true,
+  RECONCILE_DISPATCH: true,
+  RECONCILE_PACKAGING_BATCH: true,
+  RECONCILE_ROLE_ALIAS: true,
+  RECORD_BULK_WORKER_ATTENDANCE: true,
+  RECORD_DISTRIBUTION_DISPATCH: true,
+  RECORD_MILLING_BATCH: true,
+  RECORD_PACKAGING_BATCH: true,
+  RECORD_PACKAGING_PENDING_REVIEW: true,
+  RECORD_SALE_PAYMENT: true,
+  RECORD_STOCK_MOVEMENT: true,
+  RECORD_SUPPLIER_PAYMENT: true,
+  RECORD_WORKFORCE_PAYMENT: true,
+  RECOVER_MILLING_BATCH: true,
+  RECOVER_PACKAGING: true,
+  RECOVER_RAW_MATERIALS_STATUS: true,
+  REJECT_APPROVAL_REQUEST: true,
+  REJECT_PRODUCTION_BATCH: true,
+  RELEASE_CREDIT_APPROVAL: true,
+  REMOVE_DUPLICATE_ATTENDANCE: true,
+  REPORT_VAN_LOADING_DISCREPANCY: true,
+  REQUEST_STOCK_ADJUSTMENT: true,
+  RESERVE_CREDIT_APPROVAL: true,
+  RESOLVE_LEGACY_BATCH_COST: true,
+  RESUME_SALE: true,
+  REVERSE_JOURNAL_VOUCHER: true,
+  REVIEW_STOCK_DISCREPANCY: true,
+  SUBMIT_DAILY_CLOSING: true,
+  UPDATE_LOT_STATUS: true,
+  UPDATE_PAYROLL_ITEM: true,
+  UPDATE_USER: true,
+  UPSERT_SALARY_STRUCTURE: true,
+  VERIFY_GIG_WORK_ENTRY: true,
+  VERIFY_RAW_MATERIAL_OPENING_STOCK: true
+});
+
+// Explicitly allowlisted simple single-row actions permitted to use ksWriteCanonicalRowByHeaders_
+const KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS = Object.freeze({
+  ADJUST_FINISHED_GOODS_STOCK: 'movement_id',
+  ADJUST_RAW_MATERIAL_STOCK: 'raw_material_txn_id',
+  APPROVE_PAYROLL: 'payroll_run_id',
+  APPROVE_RECIPE_VERSION: 'recipe_id',
+  APPROVE_SALARY_INCENTIVE: 'record_id',
+  ASSIGN_TASK: 'task_id',
+  CANCEL_APPROVAL_REQUEST: 'request_id',
+  CANCEL_PURCHASE_ORDER: 'po_id',
+  CHANGE_PASSWORD: 'user_id',
+  CHECK_IN_ATTENDANCE: 'attendance_id',
+  CHECK_OUT_ATTENDANCE: 'attendance_id',
+  CLOSE_COMPLAINT: 'complaint_id',
+  CORRECT_WORKER_ATTENDANCE: 'attendance_id',
+  CREATE_APPROVAL_REQUEST: 'request_id',
+  CREATE_CUSTOMER: 'customer_id',
+  CREATE_CUSTOM_ROLE: 'role_id',
+  CREATE_LABOUR: 'labour_id',
+  CREATE_MILESTONE: 'milestone_id',
+  CREATE_PRODUCT: 'product_id',
+  CREATE_PROJECT: 'project_id',
+  CREATE_RAW_MATERIAL_MASTER: 'raw_material_id',
+  CREATE_RECIPE: 'recipe_id',
+  CREATE_SALARY_INCENTIVE: 'record_id',
+  CREATE_SUPPLIER: 'supplier_id',
+  CREATE_WORKER: 'worker_id',
+  CREATE_WORK_ENTRY: 'entry_id',
+  LOG_SHOP_VISIT: 'visit_id',
+  MARK_SALE_COMPLETE: 'sale_id',
+  PAY_SALARY_INCENTIVE: 'record_id',
+  RECONCILE_FACTORY_STOCK: 'movement_id',
+  RECONCILE_SALESMAN_STOCK: 'stock_txn_id',
+  RECONCILE_WAREHOUSE_STOCK: 'stock_txn_id',
+  RECORD_MARKETPLACE_SETTLEMENT: 'settlement_id',
+  RECORD_SUPPLIER_BILL: 'bill_id',
+  RECORD_WORKER_ATTENDANCE: 'attendance_id',
+  RESET_PASSWORD: 'user_id',
+  REVIEW_DAILY_CLOSING: 'closing_id',
+  REVIEW_EXPENSE: 'expense_id',
+  REVIEW_MILESTONE: 'milestone_id',
+  REVIEW_TASK: 'task_id',
+  REVOKE_TOKEN: 'jti',
+  REVOKE_USER_SESSIONS: 'user_id',
+  SUBMIT_EXPENSE: 'expense_id',
+  SUBMIT_GIG_WORK_ENTRY: 'entry_id',
+  SUBMIT_MILESTONE: 'milestone_id',
+  SUBMIT_STOCK_DISCREPANCY: 'discrepancy_id',
+  SUBMIT_TASK: 'task_id',
+  UPDATE_CA_POLICY: 'setting_key',
+  UPDATE_CUSTOMER: 'customer_id',
+  UPDATE_CUSTOM_ROLE: 'role_id',
+  UPDATE_LABOUR: 'labour_id',
+  UPDATE_PRODUCT: 'product_id',
+  UPDATE_RAW_MATERIAL_RATE: 'raw_material_id',
+  UPDATE_SELF_PROFILE: 'user_id',
+  UPDATE_SUPPLIER: 'supplier_id',
+  UPDATE_TASK: 'task_id'
+});
+
 // Privilege-sensitive table role gates enforced inside Apps Script (defense-in-depth W3)
 const KS_BRIDGE_RESTRICTED_TAB_ROLES = Object.freeze({
   CustomRoles: ['OWNER_ADMIN'],
@@ -217,6 +427,25 @@ const KS_BRIDGE_RESTRICTED_TAB_ROLES = Object.freeze({
   FinancialPeriods: ['OWNER_ADMIN', 'ACCOUNTS'],
   PayrollRuns: ['OWNER_ADMIN', 'ACCOUNTS', 'PA', 'HR'],
   PayrollItems: ['OWNER_ADMIN', 'ACCOUNTS', 'PA', 'HR']
+});
+
+// Action-level defense-in-depth RBAC gates for high-privilege governance & financial actions
+const KS_BRIDGE_ACTION_ALLOWED_ROLES = Object.freeze({
+  APPROVE_AND_EXECUTE_REQUEST: ['OWNER_ADMIN'],
+  REJECT_APPROVAL_REQUEST: ['OWNER_ADMIN'],
+  APPROVE_PRODUCTION_BATCH: ['OWNER_ADMIN'],
+  REJECT_PRODUCTION_BATCH: ['OWNER_ADMIN'],
+  APPROVE_RECIPE_VERSION: ['OWNER_ADMIN'],
+  APPROVE_PACKAGING_DISCREPANCY: ['OWNER_ADMIN'],
+  RESOLVE_LEGACY_BATCH_COST: ['OWNER_ADMIN'],
+  POST_JOURNAL_VOUCHER: ['OWNER_ADMIN', 'ACCOUNTS'],
+  REVERSE_JOURNAL_VOUCHER: ['OWNER_ADMIN', 'ACCOUNTS'],
+  CLOSE_ACCOUNTING_PERIOD: ['OWNER_ADMIN', 'ACCOUNTS'],
+  DISBURSE_APPROVED_ADVANCE: ['OWNER_ADMIN', 'ACCOUNTS'],
+  PAY_GIG_WORK_ENTRY: ['OWNER_ADMIN'],
+  APPROVE_SALARY_INCENTIVE: ['OWNER_ADMIN'],
+  PAY_SALARY_INCENTIVE: ['OWNER_ADMIN', 'ACCOUNTS'],
+  APPROVE_PAYROLL: ['OWNER_ADMIN']
 });
 
 const KS_BRIDGE_ALLOWED_TARGET_TABS = Object.freeze({
@@ -388,6 +617,22 @@ function ksValidateBridgeTargetTab_(action, targetTab, actorRole, actorUserId, p
       message: 'Action "' + action + '" is not authorized to mutate AuthUsers.'
     };
   }
+  if (Object.prototype.hasOwnProperty.call(KS_BRIDGE_RETIRED_LEGACY_ACTIONS, action)) {
+    return {
+      ok: false,
+      error_code: 'ACTION_RETIRED_USE_CANONICAL',
+      http_status: 403,
+      message: 'Legacy action "' + action + '" has been retired; use canonical governed action "' + KS_BRIDGE_RETIRED_LEGACY_ACTIONS[action] + '".'
+    };
+  }
+  if (Object.prototype.hasOwnProperty.call(KS_BRIDGE_PENDING_OWNER_MAPPING_TABS, targetTab)) {
+    return {
+      ok: false,
+      error_code: 'PENDING_OWNER_MAPPING_BLOCKED',
+      http_status: 409,
+      message: 'Target tab "' + targetTab + '" is blocked pending signed Owner schema mapping (fail-closed).'
+    };
+  }
   if (!Object.prototype.hasOwnProperty.call(KS_BRIDGE_ALLOWED_TARGET_TABS, targetTab)) {
     return {
       ok: false,
@@ -397,7 +642,7 @@ function ksValidateBridgeTargetTab_(action, targetTab, actorRole, actorUserId, p
     };
   }
 
-  // Enforce strict registered action -> target_tab binding (prevents caller-controlled routing mismatch)
+  // Enforce strict registered action -> target_tab binding (exact 128 canonical actions)
   if (!Object.prototype.hasOwnProperty.call(KS_BRIDGE_ACTION_TARGET_TAB_MAP, action)) {
     return {
       ok: false,
@@ -417,7 +662,7 @@ function ksValidateBridgeTargetTab_(action, targetTab, actorRole, actorUserId, p
     };
   }
 
-  // Enforce canonical role restrictions (AUDITOR read-only + privilege-sensitive tables)
+  // Enforce canonical role restrictions (AUDITOR read-only + privilege-sensitive tables/actions)
   const canonicalRole = ksCanonicalizeBridgeRole_(actorRole);
   if (canonicalRole === 'AUDITOR') {
     return {
@@ -490,6 +735,18 @@ function ksValidateBridgeTargetTab_(action, targetTab, actorRole, actorUserId, p
         error_code: 'INSUFFICIENT_ROLE_FOR_TARGET_TAB',
         http_status: 403,
         message: 'Role "' + canonicalRole + '" is not authorized to write to "' + targetTab + '".'
+      };
+    }
+  }
+
+  if (Object.prototype.hasOwnProperty.call(KS_BRIDGE_ACTION_ALLOWED_ROLES, action)) {
+    const allowedActionRoles = KS_BRIDGE_ACTION_ALLOWED_ROLES[action];
+    if (allowedActionRoles.indexOf(canonicalRole) === -1) {
+      return {
+        ok: false,
+        error_code: 'INSUFFICIENT_ROLE_FOR_ACTION',
+        http_status: 403,
+        message: 'Role "' + canonicalRole + '" is not authorized to execute governed action "' + action + '".'
       };
     }
   }
@@ -802,6 +1059,8 @@ function doGet(e) {
       verifier_loaded: verifierLoaded,
       strict_audit_loaded: strictAuditLoaded,
       bootstrap_handler_loaded: bootstrapHandlerLoaded,
+      domain_handlers_loaded: typeof ksDispatchBridgeDomainAction_ === 'function',
+      registered_action_count: Object.keys(KS_BRIDGE_ACTION_TARGET_TAB_MAP).length,
       timestamp: nowIso
     });
   } catch (_err) {
@@ -1055,12 +1314,18 @@ function doPost(e) {
     businessWriteAttempted = true;
     outcome = ksRouteGovernedWrite_(action, targetTab, payload, actorUserId, actorCheck.canonical_role, nonce, correlationId);
 
-    // 4. Record Monotonic Nonce in IdAllocations & Write Strict Lock-Preserving AuditLog (W1/W2/W6)
-    const finalAllocatedId = (outcome && outcome.allocated_id) || nonce;
+    // 4. Enforce permanent business ID (never nonce fallback) + Record IdAllocations & AuditLog (W1/W2/W6)
+    const isIdRequired = Object.prototype.hasOwnProperty.call(KS_BRIDGE_ID_REQUIRED_ACTIONS, action);
+    const finalAllocatedId = String((outcome && outcome.allocated_id) || '').trim();
+    if (isIdRequired && (!finalAllocatedId || finalAllocatedId === nonce)) {
+      throw new Error(
+        'MISSING_ALLOCATED_BUSINESS_ID: Action "' + action + '" requires a permanent centrally allocated business ID; nonce fallback is strictly forbidden.'
+      );
+    }
     ksRecordIdAllocation_(nonce, targetTab, finalAllocatedId);
 
     const auditNewValue = 'CONFIRMED | nonce=' + nonce + ' | corr=' + correlationId + (payloadHash ? ' | hash=' + payloadHash : '');
-    ksLogAuditStrictLocked_(action, targetTab, finalAllocatedId, {
+    ksLogAuditStrictLocked_(action, targetTab, finalAllocatedId || targetTab, {
       actor_user_id: actorUserId,
       field_changed: 'governed_write',
       old_value: '',
@@ -1080,8 +1345,9 @@ function doPost(e) {
       nonce: nonce,
       action: action,
       target_tab: targetTab,
-      allocated_id: (outcome && outcome.allocated_id) || '',
-      record: (outcome && outcome.record) || {}
+      allocated_id: finalAllocatedId,
+      record: (outcome && outcome.record) || {},
+      data: (outcome && outcome.data) || undefined
     });
 
   } catch (err) {
@@ -1148,50 +1414,76 @@ function doPost(e) {
 }
 
 /**
- * Routes registered actions from backend/app/action_registry.py to specialized
- * Apps Script domain engines, falling back to safe Row-1 header-mapped sheet writes
- * with full-row authoritative read-back verification.
+ * Routes registered actions from backend/app/action_registry.py strictly to either:
+ *  1) Specialized lock-preserving multi-table / stateful handlers in BridgeDomainHandlers.js
+ *     (fail-closed if BridgeDomainHandlers.js is not loaded — NEVER falls back to single-row writer), OR
+ *  2) Explicitly allowlisted single-row actions in KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS.
  */
 function ksRouteGovernedWrite_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId) {
-  if (action === 'RECEIVE_RAW_MATERIAL' && typeof ksCreateInventoryLotAndReceipt === 'function') {
-    return ksCreateInventoryLotAndReceipt(payload, nonce);
-  }
-  if (action === 'CREATE_PRODUCTION_ORDER' && typeof ksCreateProductionOrder === 'function') {
-    return ksCreateProductionOrder(payload, nonce);
-  }
-  if (action === 'RECORD_MATERIAL_CONSUMPTION' && typeof ksRecordProductionConsumption === 'function') {
-    return ksRecordProductionConsumption(payload, nonce);
-  }
-  if (action === 'RECORD_PRODUCTION_OUTPUT' && typeof ksRecordProductionOutput === 'function') {
-    return ksRecordProductionOutput(payload, nonce);
-  }
-  if (action === 'QUALITY_CHECK_DECISION' && typeof ksRecordQualityCheckAndRelease === 'function') {
-    return ksRecordQualityCheckAndRelease(payload, nonce);
-  }
-  if (action === 'RECORD_PACKAGING_BATCH' && typeof ksRecordPackagingOutput === 'function') {
-    return ksRecordPackagingOutput(payload, nonce);
-  }
-  if (action === 'CREATE_SALES_ORDER' && typeof ksCreateSalesOrder === 'function') {
-    return ksCreateSalesOrder(payload, nonce);
-  }
-  if (action === 'CREATE_SALES_INVOICE' && typeof ksCreateSalesInvoice === 'function') {
-    return ksCreateSalesInvoice(payload, nonce);
-  }
-  if (action === 'RECORD_CUSTOMER_PAYMENT' && typeof ksRecordCustomerPayment === 'function') {
-    return ksRecordCustomerPayment(payload, nonce);
-  }
-  if (action === 'POST_JOURNAL_VOUCHER' && typeof ksPostBalancedJournalEntry === 'function') {
-    return ksPostBalancedJournalEntry(payload, nonce);
+  if (Object.prototype.hasOwnProperty.call(KS_BRIDGE_SPECIALIZED_ACTIONS, action)) {
+    if (typeof ksDispatchBridgeDomainAction_ !== 'function') {
+      throw new Error(
+        'SPECIALIZED_HANDLER_NOT_LOADED: Specialized domain handler for "' + action + '" is not loaded; generic single-row fallback is forbidden.'
+      );
+    }
+    const res = ksDispatchBridgeDomainAction_(action, targetTab, payload, actorUserId, actorRole, nonce, correlationId);
+    if (!res || res.handled !== true) {
+      throw new Error('SPECIALIZED_HANDLER_UNHANDLED: Specialized domain handler did not handle action "' + action + '".');
+    }
+    return {
+      allocated_id: String(res.allocated_id || '').trim(),
+      record: res.record || {},
+      data: res.data
+    };
   }
 
-  return ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce);
+  if (Object.prototype.hasOwnProperty.call(KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS, action)) {
+    return ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, action);
+  }
+
+  throw new Error('UNROUTED_BRIDGE_ACTION: Action "' + action + '" is not assigned to an approved specialized or single-row handler.');
+}
+
+/**
+ * Built-in lock-safe monotonic business ID allocator for single-row actions when BridgeDomainHandlers.js
+ * is not loaded in minimal unit VMs (never falls back to nonce or Date.now()).
+ */
+function ksAllocateBridgeSingleRowIdLocked_(sh, headers, idField, prefix) {
+  const cleanPrefix = String(prefix || 'REC').trim().toUpperCase();
+  const tz = (typeof KS_CONFIG !== 'undefined' && KS_CONFIG.TIMEZONE) || 'Asia/Kolkata';
+  let dateStamp = '';
+  try {
+    if (typeof Utilities !== 'undefined' && typeof Utilities.formatDate === 'function') {
+      dateStamp = Utilities.formatDate(new Date(), tz, 'yyyyMMdd');
+    }
+  } catch (_e) {
+    dateStamp = '';
+  }
+  if (!dateStamp) {
+    dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  }
+  const re = new RegExp('^' + cleanPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-(\\d{8})-(\\d+)$');
+  let maxSeq = 0;
+  const colIdx = headers.indexOf(idField);
+  if (colIdx !== -1 && sh.getLastRow() >= 2) {
+    const vals = sh.getRange(2, colIdx + 1, sh.getLastRow() - 1, 1).getValues();
+    for (let i = 0; i < vals.length; i++) {
+      const m = String(vals[i][0] || '').trim().match(re);
+      if (m && m[1] === dateStamp) {
+        const n = parseInt(m[2], 10);
+        if (n > maxSeq) maxSeq = n;
+      }
+    }
+  }
+  return cleanPrefix + '-' + dateStamp + '-' + String(maxSeq + 1).padStart(5, '0');
 }
 
 /**
  * Appends or updates a row in `targetTab` strictly by matching Row-1 header names,
+ * centrally allocates permanent IDs for ID-requiring actions when omitted,
  * flushes, and performs FULL authoritative field-by-field read-back verification (Stage 5 W5).
  */
-function ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce) {
+function ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce, action) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sh = ss.getSheetByName(targetTab);
   if (!sh) {
@@ -1209,15 +1501,45 @@ function ksWriteCanonicalRowByHeaders_(targetTab, payload, actorUserId, nonce) {
   if (!flatData.created_by && actorUserId) flatData.created_by = actorUserId;
   if (!flatData.nonce) flatData.nonce = nonce;
 
-  // Determine primary ID field (first *_id column or record_id)
-  const idColIdx = headers.findIndex(h => h === 'record_id' || h.endsWith('_id'));
-  const idField = idColIdx !== -1 ? headers[idColIdx] : null;
-  const allocatedId = idField && flatData[idField] ? String(flatData[idField]).trim() : '';
+  const actionKey = String(action || '').trim().toUpperCase();
+  const idSpec = Object.prototype.hasOwnProperty.call(KS_BRIDGE_ID_REQUIRED_ACTIONS, actionKey)
+    ? KS_BRIDGE_ID_REQUIRED_ACTIONS[actionKey]
+    : null;
+  const approvedKeyField = Object.prototype.hasOwnProperty.call(KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS, actionKey)
+    ? KS_BRIDGE_APPROVED_GENERIC_SINGLE_ROW_ACTIONS[actionKey]
+    : null;
+
+  // Determine primary ID/key column strictly by explicit action contract first, then header match
+  let idColIdx = -1;
+  if (idSpec && idSpec.id_field) {
+    idColIdx = headers.indexOf(idSpec.id_field);
+  }
+  if (idColIdx === -1 && approvedKeyField) {
+    idColIdx = headers.indexOf(approvedKeyField);
+  }
+  if (idColIdx === -1) {
+    idColIdx = headers.findIndex(h => h === 'record_id' || h.endsWith('_id'));
+  }
+  const idField = idColIdx !== -1 ? headers[idColIdx] : (idSpec ? idSpec.id_field : null);
+  let allocatedId = idField && flatData[idField] ? String(flatData[idField]).trim() : '';
+
+  // Centrally allocate permanent business ID if required and missing (never accept nonce as business ID)
+  if (idSpec && (!allocatedId || allocatedId === nonce)) {
+    const allocField = idSpec.id_field;
+    allocatedId = (typeof ksAllocateBridgeIdLocked_ === 'function')
+      ? ksAllocateBridgeIdLocked_(targetTab, idSpec.prefix, allocField)
+      : ksAllocateBridgeSingleRowIdLocked_(sh, headers, allocField, idSpec.prefix);
+    flatData[allocField] = allocatedId;
+    if (idField && idField !== allocField) {
+      flatData[idField] = allocatedId;
+    }
+  }
+
   const nonceColIdx = headers.indexOf('nonce');
 
-  // Check if updating an existing row by ID
+  // Check if updating an existing row by primary key
   let targetRow = -1;
-  if (idField && allocatedId && sh.getLastRow() > 1) {
+  if (idColIdx !== -1 && allocatedId && sh.getLastRow() > 1) {
     const idValues = sh.getRange(2, idColIdx + 1, sh.getLastRow() - 1, 1).getValues();
     for (let i = 0; i < idValues.length; i++) {
       if (String(idValues[i][0]).trim() === allocatedId) {

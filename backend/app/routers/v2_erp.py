@@ -1371,8 +1371,20 @@ async def get_v2_transaction_status(
 
 
 class TransactionReconcileRequest(BaseModel):
+    disposition: Literal[
+        "CONFIRMED_IN_SHEET",
+        "ABSENT_SAFE_TO_RETRY_NEW_NONCE",
+        "REVERSED_OR_COMPENSATED",
+    ]
+    evidence_reference: str = Field(..., min_length=4, max_length=256)
     resolution_notes: str = Field(..., min_length=5, max_length=500)
+    owner_approval_confirmed: bool = Field(
+        ...,
+        description="Explicit Owner confirmation that authoritative Google Sheets rows were inspected.",
+    )
     final_allocated_id: Optional[str] = None
+    evidence_hash: Optional[str] = Field(None, min_length=16, max_length=128)
+    affected_ids: List[str] = Field(default_factory=list)
 
 
 @router.get("/transactions/unresolved")
@@ -1469,13 +1481,44 @@ async def reconcile_v2_transaction(
                 "retryable": False,
             },
         )
+    if not req.owner_approval_confirmed:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "status": "REJECTED",
+                "error_code": "OWNER_RECONCILIATION_CONFIRMATION_REQUIRED",
+                "failure_category": "VALIDATION_ERROR",
+                "message": "owner_approval_confirmed must be true after inspecting authoritative Google Sheets rows.",
+                "retryable": False,
+            },
+        )
+    clean_final_id = str(req.final_allocated_id or "").strip() or None
+    if req.disposition == "CONFIRMED_IN_SHEET" and not clean_final_id:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "status": "REJECTED",
+                "error_code": "FINAL_ALLOCATED_ID_REQUIRED",
+                "failure_category": "VALIDATION_ERROR",
+                "message": "final_allocated_id is required when disposition is CONFIRMED_IN_SHEET.",
+                "retryable": False,
+            },
+        )
+    clean_evidence_ref = req.evidence_reference.strip()
+    clean_affected_ids = [str(x).strip() for x in (req.affected_ids or []) if str(x).strip()]
+    structured_reason = (
+        f"disposition={req.disposition} | evidence_ref={clean_evidence_ref}"
+        + (f" | evidence_hash={req.evidence_hash.strip()}" if req.evidence_hash else "")
+        + (f" | affected_ids={','.join(clean_affected_ids)}" if clean_affected_ids else "")
+        + f" | notes={req.resolution_notes.strip()}"
+    )
     actor_id = str(current_user.get("user_id") or "")
     try:
         updated = tx_coordinator.mark_transaction_reconciled(
             nonce=clean_nonce,
             actor_user_id=actor_id,
-            resolution_notes=req.resolution_notes.strip(),
-            final_allocated_id=str(req.final_allocated_id or "").strip() or None,
+            resolution_notes=structured_reason,
+            final_allocated_id=clean_final_id,
         )
     except InvalidStateTransitionError as st_exc:
         raise HTTPException(
@@ -1509,7 +1552,7 @@ async def reconcile_v2_transaction(
         correlation_id=str(existing.get("correlation_id") or ""),
         nonce=clean_nonce,
         lifecycle_state="RECONCILED",
-        reason=req.resolution_notes.strip(),
+        reason=structured_reason,
     )
     return {
         "status": "RECONCILED",
@@ -1517,8 +1560,11 @@ async def reconcile_v2_transaction(
         "transaction_state": "RECONCILED",
         "nonce": clean_nonce,
         "allocated_id": (updated or {}).get("allocated_id"),
-        "recovery_decision": "RECONCILED_BY_OPERATOR",
-        "message": "Transaction marked RECONCILED and logged in audit trail.",
+        "disposition": req.disposition,
+        "evidence_reference": clean_evidence_ref,
+        "affected_ids": clean_affected_ids,
+        "recovery_decision": "RECONCILED_BY_OWNER_WITH_EVIDENCE",
+        "message": "Transaction marked RECONCILED with structured Owner evidence and logged in audit trail.",
     }
 
 

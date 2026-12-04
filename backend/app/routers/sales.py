@@ -1473,7 +1473,7 @@ async def create_sales_order(req: SaleCreate, request: Request, current_user: di
     saved_order = bridge_res.get("record") or {**order_record, "sale_id": sale_id}
     order_num = str(saved_order.get("bill_number") or sale_id)
 
-    db.log_audit(user_id, "CREATE_SALES_ORDER", "Sales", sale_id, reason=f"Created sales order {order_num} for ₹{bill_total:.2f}")
+    db.log_audit(user_id, "CREATE_LEGACY_SALES_ORDER", "Sales", sale_id, reason=f"Created sales order {order_num} for ₹{bill_total:.2f}")
     return _to_sale(saved_order, [_to_item({**i, "sale_id": sale_id}) for i in line_items])
 
 

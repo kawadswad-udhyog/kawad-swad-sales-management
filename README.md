@@ -86,19 +86,25 @@ uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
 All automated tests run strictly locally with zero live Google Sheets or Apps Script network calls:
 
 ```bash
-# 1. Backend Python syntax/bytecode compilation
-python3 -m compileall -q backend/app backend/scripts backend/tests
+# 1. Real Google Apps Script VM Suites (runs actual apps_script/*.js in Node vm.runInContext)
+node backend/tests/test_apps_script_128_actions_vm.mjs
+node backend/tests/test_apps_script_bootstrap_vm.mjs
+node backend/tests/test_apps_script_bridge_diagnostic_vm.mjs
+node backend/tests/test_apps_script_live_cutover_baseline_vm.mjs
 
-# 2. Full backend test suite (all 53 test modules)
+# 2. Backend Python syntax/bytecode compilation
+python3 -m compileall -q backend/app
+
+# 3. Full backend Python test suite (requires pip install -r backend/requirements.txt)
 SALES_TESTING=1 SALES_ENV=development PYTHONPATH=backend \
   python3 -m unittest discover -s backend/tests -p "test_*.py" -v
 
-# 3. End-to-end 7-stage controlled business acceptance & Trial Balance reconciliation
-SALES_TESTING=1 SALES_ENV=development PYTHONPATH=backend \
-  python3 backend/tests/verify_acceptance_and_reconciliation.py
-
-# 4. Frontend typecheck, contract tests, and production build
+# 4. Frontend typecheck, contract suites, and production build
 npm run lint
+npx tsx scripts/test_final_frontend_contracts.ts
+npx tsx scripts/test_mission28b_session_and_recovery.ts
+npx tsx scripts/test_mission25_workspace_dashboard.ts
+npx tsx scripts/test_mission21_storage_readiness.ts
 npx tsx scripts/test_phase1_6_frontend_contracts.ts
 npm run build
 ```
@@ -107,17 +113,25 @@ npm run build
 
 ## Known External Activation Prerequisites
 
-The local codebase is verified and fail-closed. Live production activation requires three external Owner/Ops artifacts outside this repository (detailed in `PHASE1_8_DATABASE_BLOCKERS.md` and `docs/SYSTEM_ARCHITECTURE_AND_OPERATIONS.md`):
+The local codebase is verified and fail-closed. Live production activation requires external Owner/CA/Ops steps documented in `docs/ERP_KNOWN_BLOCKERS.md` and `docs/ERP_DEPLOYMENT_VERIFICATION.md`:
 
-1. **`DB-003` — Workbook & Field Dictionary Reconciliation:** Authoritative 255-tab workbook export and DBV5 field dictionary (`91/255` tabs currently catalogued; `164` unmapped tabs remain blocked).
-2. **`DB-007` — Physical Row-1 Header Verification for 12 Conflicting Core Tables:** Owner-exported physical Row-1 headers to supply canonical `SALES_APPROVED_CORE_SCHEMA_RECONCILIATIONS_JSON` (all 12 conflicting tabs remain write-blocked until verified).
-3. **`DB-008` — Apps Script `WebAppBridge.gs` Writer Audit & Deployment:** Provisioning and auditing the external Google Apps Script `doPost` gateway source (`SALES_APPS_SCRIPT_WEBAPP_URL` + HMAC shared secret).
+1. **Apps Script v8 Deployment (`OPS-02`):** Deploy `apps_script/BridgeDomainHandlers.js` and updated `apps_script/WebAppBridge.js` to the bound Apps Script project and verify `GET <WEBAPP_URL>` reports `domain_handlers_loaded: true` and `registered_action_count: 128`.
+2. **`DB-007` & `OWN-01` — Physical Workbook Schema Sign-Off:** Reconcile the 12 conflicting core tables (`SALES_APPROVED_CORE_SCHEMA_RECONCILIATIONS_JSON`) and provide signed Owner schema mappings for `AssetsMaintenance` and `ComplianceRecords` (currently fail-closed HTTP 409).
+3. **`CA-01` & `CA-02` — CA Opening Balance & Policy Sign-Off:** Opening balance proposals remain flagged `UNAPPROVED_PROPOSAL_DO_NOT_POST` until signed CA/Owner valuation and liability schedules are approved.
 
 ---
 
-## Key Documentation
-- `docs/SYSTEM_ARCHITECTURE_AND_OPERATIONS.md` — Architecture, API, gateway contract, security, and deployment runbook
+## Key Documentation & Governance Registers
+- `docs/ERP_IMPLEMENTATION_CHANGELOG.md` — Cross-layer Apps Script, FastAPI, and Frontend changelog
+- `docs/ERP_ACTION_CONTRACT_REGISTER.csv` — Complete 128-action contract & handler register
+- `docs/PHASE16_128_ACTION_MATRIX_FINAL.csv` — Final 128-action verification status matrix
+- `docs/ERP_SCHEMA_RECONCILIATION.csv` — Workbook & backend tab governance classification
+- `docs/ERP_TEST_EVIDENCE.md` — Exact executed test commands, results, and unexecuted environment caveats
+- `docs/ERP_KNOWN_BLOCKERS.md` — Remaining Ops, Owner, and CA blockers
+- `docs/ERP_DEPLOYMENT_VERIFICATION.md` — SHA-256 provenance, live read-only baseline, promotion order, and rollback runbook
+- `docs/SYSTEM_ARCHITECTURE_AND_OPERATIONS.md` — System architecture, API, gateway contract, and operations guide
 - `docs/GOOGLE_SHEETS_SETUP.md` & `docs/SALES_MANAGEMENT_SCHEMA.md` — Google Sheets workbook & schema references
+
 - `docs/CALCULATION_REGISTER_REG03.md` — Authoritative costing, inventory, and accounting calculation rules
 - `PHASE1_8_DATABASE_BLOCKERS.md` — Detailed registry of external gates (`DB-003`, `DB-007`, `DB-008`)
 - `MANUAL_DEPLOYMENT_GUIDE.md` — Step-by-step hosting & deployment guide

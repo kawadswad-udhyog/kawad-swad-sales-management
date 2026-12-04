@@ -35,7 +35,7 @@ export const AuditView: React.FC = () => {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
           <div>
             <h2>System Audit Trail</h2>
-            <p className="muted">Track all administrative, sales, inventory, and expense operations</p>
+            <p className="muted">Authoritative server-verified audit records from Google Sheets (local UI hints excluded)</p>
           </div>
           <button type="button" className="secondary" onClick={handleExport}>
             Export Audit Log (Excel)
